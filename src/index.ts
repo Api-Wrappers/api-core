@@ -24,26 +24,22 @@
  * });
  * ```
  *
- * ## Plugin execution order
- * - `beforeRequest` runs in **ascending** priority order (lower number first).
- * - `afterResponse` runs in **descending** priority order (higher number first).
- * - `onError` runs all plugins regardless of priority; individual handler
- *   failures are caught and logged without interrupting others.
+ * Plugins run in phases around the network call. See {@link PluginPhase}.
  */
 
 // ─── Client ───────────────────────────────────────────────────────────────────
 
-export type {
-	ApiResponse,
-	RequestOptions,
-	ResponseType,
-} from "./client/BaseHttpClient";
 export { BaseHttpClient } from "./client/BaseHttpClient";
 export { createClient } from "./client/createClient";
 export type {
+	ApiResponse,
+	CacheRequestOptions,
 	ClientConfig,
-	LoggerInterface,
+	RequestOptions,
+	ResponseType,
 	RetryConfig,
+	RetryOverrides,
+	SchemaOptions,
 } from "./client/types";
 
 // ─── Context ──────────────────────────────────────────────────────────────────
@@ -55,29 +51,46 @@ export type { ResponseContext } from "./context/ResponseContext";
 
 export type { ApiErrorDetails } from "./errors/ApiError";
 export { ApiError, responseErrorDetails } from "./errors/ApiError";
+export { AuthError } from "./errors/AuthError";
 export type { ApiCoreError } from "./errors/guards";
 export {
 	isApiCoreError,
 	isApiError,
+	isAuthError,
 	isGraphQLRequestError,
+	isNotFoundError,
+	isParseError,
+	isPluginError,
 	isRateLimitError,
 	isTimeoutError,
+	isValidationError,
 } from "./errors/guards";
+export { NotFoundError } from "./errors/NotFoundError";
+export { ParseError } from "./errors/ParseError";
+export { PluginError, unwrapPluginError } from "./errors/PluginError";
 export { RateLimitError } from "./errors/RateLimitError";
 export { TimeoutError } from "./errors/TimeoutError";
+export { ValidationError } from "./errors/ValidationError";
 
 // ─── Plugin system ────────────────────────────────────────────────────────────
 
 export { PluginManager } from "./plugin/PluginManager";
-export type { ApiPlugin } from "./plugin/types";
+export type {
+	ApiPlugin,
+	PluginHost,
+	PluginPhase,
+	RetryEvent,
+} from "./plugin/types";
 
 // ─── Built-in plugins ─────────────────────────────────────────────────────────
 
 export { createAuthPlugin } from "./plugins/auth/authPlugin";
 export type { AuthPluginOptions } from "./plugins/auth/types";
 export { createCachePlugin } from "./plugins/cache/cachePlugin";
+export type { MemoryStoreOptions } from "./plugins/cache/memoryStore";
 export { MemoryStore } from "./plugins/cache/memoryStore";
 export type {
+	CacheEntry,
 	CachePlugin,
 	CachePluginOptions,
 	CacheStore,
@@ -99,27 +112,8 @@ export { createTimeoutPlugin } from "./plugins/timeout/timeoutPlugin";
 export type { TimeoutPluginOptions } from "./plugins/timeout/types";
 
 // ─── GraphQL ─────────────────────────────────────────────────────────────────
-// client.graphql() lives on BaseHttpClient — re-exported above via BaseHttpClient.
-// These exports cover the standalone helpers, types, and error class.
 
-export type {
-	CreateGraphQLRequesterOptions,
-	GraphQLRequester,
-	GraphQLRequesterOptions,
-} from "./graphql/createGraphQLRequester";
-export { createGraphQLRequester } from "./graphql/createGraphQLRequester";
-export type {
-	GraphQLApiResponse,
-	GraphQLClientLike,
-} from "./graphql/executeGraphQL";
-export { GraphQLRequestError } from "./graphql/GraphQLRequestError";
-export { dedupeGraphQLFragmentDefinitions, gql } from "./graphql/gql";
-export { graphqlWithResponse } from "./graphql/graphqlWithResponse";
-export type {
-	GraphQLErrorDetail,
-	GraphQLRequestOptions,
-	GraphQLResponse,
-} from "./graphql/types";
+export * from "./graphql/index";
 
 // ─── Transport ────────────────────────────────────────────────────────────────
 
@@ -139,11 +133,15 @@ export type {
 	QueryPrimitive,
 	QueryValue,
 } from "./types/common";
+export type { LoggerInterface } from "./types/logger";
+export type { StandardSchema, ValidationIssue } from "./types/standardSchema";
 
 // ─── Utilities ────────────────────────────────────────────────────────────────
 
 export { buildUrl } from "./utils/buildUrl";
 export { isPlainObject } from "./utils/isPlainObject";
 export { mergeHeaders } from "./utils/mergeHeaders";
+export type { PaginateOptions, Paginator } from "./utils/paginate";
+export { paginate } from "./utils/paginate";
 export { resolveUrl } from "./utils/resolveUrl";
 export { sleep } from "./utils/sleep";

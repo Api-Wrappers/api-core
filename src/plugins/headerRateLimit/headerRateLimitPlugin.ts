@@ -1,6 +1,7 @@
-import type { ResponseContext } from "../../context/ResponseContext";
-import { createPassThroughError } from "../../plugin/passThroughError";
+import { RateLimitError } from "../../errors/RateLimitError";
+import { assertNonNegative, assertPositive } from "../../utils/assertNumber";
 import { parseRetryAfterMs } from "../../utils/parseRetryAfterMs";
+import { sleep } from "../../utils/sleep";
 import type {
 	HeaderRateLimitPlugin,
 	HeaderRateLimitPluginOptions,
@@ -8,112 +9,112 @@ import type {
 	RateLimitResetFormat,
 } from "./types";
 
+/** A reset time that moves further than this belongs to a new window. */
+const NEW_WINDOW_MS = 1_000;
+
 /**
- * Adapts client-side request timing to rate-limit headers returned by an API.
- * The plugin only pauses requests after the server reports an exhausted budget
- * or supplies `Retry-After`; it does not assume a provider-specific limit.
+ * Keeps requests within the budget an API reports in its response headers. Each
+ * request reserves one from the budget before it is sent, and waits for the
+ * reset when none is left.
  */
 export function createHeaderRateLimitPlugin(
 	options: HeaderRateLimitPluginOptions = {},
 ): HeaderRateLimitPlugin {
-	const limitHeader = normalizeHeader(
-		options.limitHeader ?? "x-ratelimit-limit",
-	);
-	const remainingHeader = normalizeHeader(
-		options.remainingHeader ?? "x-ratelimit-remaining",
-	);
-	const resetHeader = normalizeHeader(
-		options.resetHeader ?? "x-ratelimit-reset",
-	);
-	const retryAfterHeader = normalizeHeader(
-		options.retryAfterHeader ?? "retry-after",
-	);
+	const limitHeader = options.limitHeader ?? "x-ratelimit-limit";
+	const remainingHeader = options.remainingHeader ?? "x-ratelimit-remaining";
+	const resetHeader = options.resetHeader ?? "x-ratelimit-reset";
+	const retryAfterHeader = options.retryAfterHeader ?? "retry-after";
 	const resetFormat = options.resetFormat ?? "unix-seconds";
-	const bufferMs = options.bufferMs ?? 0;
+	const { windowMs, bufferMs = 0, maxWaitMs = 60_000 } = options;
 	const now = options.now ?? Date.now;
-	const wait = options.wait ?? waitWithSignal;
-	const state: HeaderRateLimitState = {};
+	const wait = options.wait ?? sleep;
+	assertNonNegative("bufferMs", bufferMs);
+	assertNonNegative("maxWaitMs", maxWaitMs);
+	assertPositive("windowMs", windowMs);
+	assertPositive("initialLimit", options.initialLimit);
 
-	if (bufferMs < 0) {
-		throw new Error("bufferMs must be greater than or equal to 0");
+	const state: HeaderRateLimitState = {};
+	if (options.initialLimit !== undefined) {
+		state.limit = options.initialLimit;
+		state.remaining = options.initialLimit;
 	}
+
+	/** Starts a new budget once the current window is over. */
+	const rollWindow = (time: number) => {
+		if (state.blockedUntil !== undefined && time >= state.blockedUntil) {
+			delete state.blockedUntil;
+		}
+		if (state.resetAt !== undefined && time >= state.resetAt + bufferMs) {
+			delete state.resetAt;
+			if (state.limit === undefined) delete state.remaining;
+			else state.remaining = state.limit;
+		}
+	};
+
+	/** Epoch ms until which there is nothing to spend, or `undefined`. */
+	const nextOpening = (): number | undefined => {
+		if (state.blockedUntil !== undefined) return state.blockedUntil;
+		const exhausted = state.remaining !== undefined && state.remaining <= 0;
+		// Without a known reset, waiting could last forever: ask the server.
+		if (!exhausted || state.resetAt === undefined) return undefined;
+		return state.resetAt + bufferMs;
+	};
 
 	return {
 		name: "header-rate-limit",
-		priority: 0,
+		phase: "limit",
 
 		async beforeRequest(ctx) {
-			const blockedUntil = state.blockedUntil ?? 0;
-			const waitMs = Math.max(0, blockedUntil - now());
-			if (waitMs > 0) await wait(waitMs, ctx.signal);
-			return ctx;
+			for (;;) {
+				const time = now();
+				rollWindow(time);
+				const opening = nextOpening();
+				if (opening === undefined) break;
+
+				const waitMs = opening - time;
+				if (waitMs - bufferMs > maxWaitMs) throw new RateLimitError(waitMs);
+				await wait(waitMs, ctx.signal);
+			}
+
+			if (state.remaining !== undefined) state.remaining--;
+			if (windowMs !== undefined) state.resetAt ??= now() + windowMs;
 		},
 
-		afterResponse(ctx) {
-			updateState(ctx, {
-				limitHeader,
-				remainingHeader,
-				resetHeader,
-				retryAfterHeader,
-				resetFormat,
-				bufferMs,
-				now,
-				state,
-			});
-			return ctx;
+		afterResponse({ response: { headers } }) {
+			const time = now();
+			rollWindow(time);
+
+			const limit = parseNumber(headers.get(limitHeader));
+			const remaining = parseNumber(headers.get(remainingHeader));
+			const resetAt = parseResetAt(headers.get(resetHeader), resetFormat, time);
+			const retryAfterMs = parseRetryAfterMs(
+				headers.get(retryAfterHeader),
+				time,
+			);
+
+			if (limit !== undefined) state.limit = limit;
+			if (remaining !== undefined) {
+				const sameWindow =
+					state.resetAt !== undefined &&
+					(resetAt ?? 0) - state.resetAt < NEW_WINDOW_MS;
+				// Responses arrive out of order, and the server has not counted
+				// requests still on their way. Within one window the lower number
+				// is the safe one.
+				state.remaining = sameWindow
+					? Math.min(state.remaining ?? remaining, remaining)
+					: remaining;
+			}
+			if (resetAt !== undefined && resetAt > time) state.resetAt = resetAt;
+			if (retryAfterMs !== undefined && retryAfterMs > 0) {
+				state.blockedUntil = Math.max(
+					state.blockedUntil ?? 0,
+					time + retryAfterMs + bufferMs,
+				);
+			}
 		},
 
-		getState() {
-			return { ...state };
-		},
+		getState: () => ({ ...state }),
 	};
-}
-
-interface StateUpdateOptions {
-	limitHeader: string;
-	remainingHeader: string;
-	resetHeader: string;
-	retryAfterHeader: string;
-	resetFormat: RateLimitResetFormat;
-	bufferMs: number;
-	now: () => number;
-	state: HeaderRateLimitState;
-}
-
-function updateState(ctx: ResponseContext, options: StateUpdateOptions): void {
-	const currentTime = options.now();
-	const headers = ctx.response.headers;
-	const limit = parseFiniteNumber(headers.get(options.limitHeader));
-	const remaining = parseFiniteNumber(headers.get(options.remainingHeader));
-	const resetAt = parseResetAt(
-		headers.get(options.resetHeader),
-		options.resetFormat,
-		currentTime,
-	);
-	const retryDelayMs = parseRetryAfterMs(
-		headers.get(options.retryAfterHeader),
-		currentTime,
-	);
-	const retryAt =
-		retryDelayMs === undefined ? undefined : currentTime + retryDelayMs;
-
-	if (limit !== undefined) options.state.limit = limit;
-	if (remaining !== undefined) options.state.remaining = remaining;
-	if (resetAt !== undefined) options.state.resetAt = resetAt;
-
-	let blockedUntil = options.state.blockedUntil ?? 0;
-	if (remaining !== undefined && remaining <= 0 && resetAt !== undefined) {
-		blockedUntil = Math.max(blockedUntil, resetAt + options.bufferMs);
-	}
-	if (retryAt !== undefined) {
-		blockedUntil = Math.max(blockedUntil, retryAt + options.bufferMs);
-	}
-
-	if (blockedUntil > currentTime) {
-		options.state.blockedUntil = blockedUntil;
-	} else {
-		delete options.state.blockedUntil;
-	}
 }
 
 function parseResetAt(
@@ -121,51 +122,14 @@ function parseResetAt(
 	format: RateLimitResetFormat,
 	now: number,
 ): number | undefined {
-	const parsed = parseFiniteNumber(value);
+	const parsed = parseNumber(value);
 	if (parsed === undefined) return undefined;
-	if (format === "unix-milliseconds") return Math.max(0, parsed);
-	if (format === "delay-seconds") return now + Math.max(0, parsed * 1_000);
-	return Math.max(0, parsed * 1_000);
+	if (format === "unix-milliseconds") return parsed;
+	return format === "delay-seconds" ? now + parsed * 1_000 : parsed * 1_000;
 }
 
-function parseFiniteNumber(value: string | null): number | undefined {
+function parseNumber(value: string | null): number | undefined {
 	if (value === null || value.trim() === "") return undefined;
 	const parsed = Number(value);
 	return Number.isFinite(parsed) ? parsed : undefined;
-}
-
-function normalizeHeader(value: string): string {
-	return value.toLowerCase();
-}
-
-function waitWithSignal(ms: number, signal?: AbortSignal): Promise<void> {
-	return new Promise((resolve, reject) => {
-		if (signal?.aborted) {
-			reject(createPassThroughError(getAbortReason(signal)));
-			return;
-		}
-
-		let onAbort: (() => void) | undefined;
-		const cleanup = () => {
-			if (onAbort) signal?.removeEventListener("abort", onAbort);
-		};
-		const timer = setTimeout(() => {
-			cleanup();
-			resolve();
-		}, ms);
-		onAbort = () => {
-			clearTimeout(timer);
-			cleanup();
-			reject(createPassThroughError(getAbortReason(signal)));
-		};
-		signal?.addEventListener("abort", onAbort, { once: true });
-	});
-}
-
-function getAbortReason(signal?: AbortSignal): unknown {
-	if (signal?.reason !== undefined) return signal.reason;
-	if (typeof DOMException !== "undefined") {
-		return new DOMException("The operation was aborted.", "AbortError");
-	}
-	return new Error("The operation was aborted.");
 }

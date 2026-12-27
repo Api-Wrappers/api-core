@@ -10,6 +10,9 @@
 - `ClientConfig`
 - `LoggerInterface`
 - `RetryConfig`
+- `RetryOverrides`
+- `CacheRequestOptions`
+- `SchemaOptions`
 
 ## Context
 
@@ -21,12 +24,23 @@
 - `ApiError`
 - `ApiErrorDetails`
 - `responseErrorDetails`
+- `AuthError`
+- `NotFoundError`
+- `ParseError`
+- `PluginError`
 - `RateLimitError`
+- `ValidationError`
 - `TimeoutError`
 - `GraphQLRequestError`
 - `ApiCoreError`
 - `isApiCoreError`
 - `isApiError`
+- `isAuthError`
+- `isNotFoundError`
+- `isParseError`
+- `isPluginError`
+- `isValidationError`
+- `unwrapPluginError`
 - `isGraphQLRequestError`
 - `isRateLimitError`
 - `isTimeoutError`
@@ -35,6 +49,9 @@
 
 - `ApiPlugin`
 - `PluginManager`
+- `PluginHost`
+- `PluginPhase`
+- `RetryEvent`
 
 ## Built-In Plugins
 
@@ -44,7 +61,9 @@
 - `CachePlugin`
 - `CachePluginOptions`
 - `CacheStore`
+- `CacheEntry`
 - `MemoryStore`
+- `MemoryStoreOptions`
 - `createHeaderRateLimitPlugin`
 - `HeaderRateLimitPlugin`
 - `HeaderRateLimitPluginOptions`
@@ -61,6 +80,8 @@
 
 ## GraphQL
 
+Also available from `@api-wrappers/api-core/graphql`.
+
 - `gql`
 - `dedupeGraphQLFragmentDefinitions`
 - `graphqlWithResponse`
@@ -73,6 +94,7 @@
 - `GraphQLErrorDetail`
 - `GraphQLRequestOptions`
 - `GraphQLResponse`
+- `GraphQLTransportOptions`
 
 ## Transport
 
@@ -89,11 +111,26 @@
 - `QueryParams`
 - `QueryPrimitive`
 - `QueryValue`
+- `StandardSchema`
+- `ValidationIssue`
 
 ## Utilities
 
 - `buildUrl`
 - `isPlainObject`
 - `mergeHeaders`
+- `paginate`
+- `Paginator`
+- `PaginateOptions`
 - `resolveUrl`
 - `sleep`
+
+## Testing
+
+From `@api-wrappers/api-core/testing` only.
+
+- `createMockTransport`
+- `MockTransport`
+- `MockReply`
+- `MockHandler`
+- `jsonResponse`

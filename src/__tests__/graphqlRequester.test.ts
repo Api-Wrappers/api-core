@@ -8,7 +8,7 @@ const DOCUMENT = "query Media($id: Int) { Media(id: $id) { id } }";
 describe("createGraphQLRequester", () => {
 	it("maps generated SDK request fields to api-core GraphQL options", async () => {
 		let captured: RequestContext | undefined;
-		const signal = new AbortController().signal;
+		const controller = new AbortController();
 		const client = new BaseHttpClient({
 			baseUrl: "https://api.test",
 			transport: {
@@ -32,7 +32,7 @@ describe("createGraphQLRequester", () => {
 			document: ` ${DOCUMENT} `,
 			variables: { id: 1 },
 			requestHeaders: { "x-client": "generated" },
-			signal,
+			signal: controller.signal,
 			operationName: "Media",
 			timeoutMs: 5_000,
 			cacheKey: "media:1",
@@ -48,7 +48,7 @@ describe("createGraphQLRequester", () => {
 			operationName: "Media",
 		});
 		expect(captured?.headers["x-client"]).toBe("generated");
-		expect(captured?.signal).toBe(signal);
+		expect(captured?.signal).toBeInstanceOf(AbortSignal);
 		expect(captured?.timeoutMs).toBe(5_000);
 		expect(captured?.cacheKey).toBe("media:1");
 		expect(captured?.tags).toEqual(["media"]);

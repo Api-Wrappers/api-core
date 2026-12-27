@@ -1,97 +1,39 @@
 # Testing
 
-Use a custom transport to test wrapper behavior without network calls.
-
-## Basic Mock Transport
-
-```ts
-import { BaseHttpClient } from "@api-wrappers/api-core";
-
-const client = new BaseHttpClient({
-	baseUrl: "https://api.example.com",
-	transport: {
-		execute: async (ctx) =>
-			new Response(JSON.stringify({ url: ctx.url, method: ctx.method }), {
-				headers: { "content-type": "application/json" },
-			}),
-	},
-});
-```
-
-## Assert Request Shape
+`@api-wrappers/api-core/testing` has a transport that answers without the
+network. Plugins, retries, parsing, and errors still run.
 
 ```ts
-let capturedUrl: string | undefined;
-let capturedHeaders: Record<string, string> | undefined;
+import { createClient } from "@api-wrappers/api-core";
+import { createMockTransport, jsonResponse } from "@api-wrappers/api-core/testing";
 
-const client = new BaseHttpClient({
+const transport = createMockTransport([
+	jsonResponse({}, { status: 503 }),
+	jsonResponse({ id: 1 }),
+]);
+const client = createClient({
 	baseUrl: "https://api.example.com",
-	defaultHeaders: { accept: "application/json" },
-	transport: {
-		execute: async (ctx) => {
-			capturedUrl = ctx.url;
-			capturedHeaders = ctx.headers;
-			return new Response(JSON.stringify({ ok: true }), {
-				headers: { "content-type": "application/json" },
-			});
-		},
-	},
+	retry: { maxAttempts: 2, delayMs: 0 },
+	transport,
 });
 
-await client.get("/users/1");
+expect(await client.get("/users/1")).toEqual({ id: 1 });
+expect(transport.requests).toHaveLength(2);
+expect(transport.requests[0]?.url).toBe("https://api.example.com/users/1");
 ```
 
-## Test Errors
+A list is used up in order, and an extra request fails the test. An `Error` in
+the list rejects like a lost connection.
+
+Pass a function to answer every request:
 
 ```ts
-const client = new BaseHttpClient({
-	baseUrl: "https://api.example.com",
-	transport: {
-		execute: async () =>
-			new Response(JSON.stringify({ message: "not found" }), {
-				status: 404,
-				headers: { "content-type": "application/json" },
-			}),
-	},
-});
-
-await expect(client.get("/missing")).rejects.toThrow();
+const transport = createMockTransport((request) =>
+	request.url.endsWith("/missing")
+		? jsonResponse({ message: "not found" }, { status: 404 })
+		: jsonResponse({ ok: true }),
+);
 ```
 
-## Test Plugins
-
-Register the same plugins your wrapper uses in production. The transport stays
-mocked, but auth, cache, retry, timeout, and custom plugin behavior still runs.
-
-```ts
-const cache = createCachePlugin({ ttlMs: 60_000 });
-
-const client = new BaseHttpClient({
-	baseUrl: "https://api.example.com",
-	plugins: [createAuthPlugin("token"), cache],
-	transport: {
-		execute: async () =>
-			new Response(JSON.stringify({ ok: true }), {
-				headers: { "content-type": "application/json" },
-			}),
-	},
-});
-```
-
-## Smoke Test A Built Package
-
-After `bun run build`, verify both module formats:
-
-```bash
-node --input-type=module -e "const m = await import('./dist/index.mjs'); if (!m.createClient) throw new Error('missing ESM export')"
-node -e "const m = require('./dist/index.cjs'); if (!m.createClient) throw new Error('missing CJS export')"
-```
-
-For the same check through the package tarball and export map, run:
-
-```bash
-bun run smoke:package
-```
-
-That command packs the project into a temporary consumer, installs the tarball,
-then verifies package-root ESM and CommonJS usage.
+Timers use `setTimeout` and `Date.now()`, so your test runner's fake timers work
+for backoff, timeouts, and cache expiry.

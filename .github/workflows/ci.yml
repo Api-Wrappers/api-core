@@ -18,9 +18,19 @@ concurrency:
 
 jobs:
   test:
-    name: Check, test, build, and pack
+    name: Check, test, build, and pack (Node ${{ matrix.node }}, Bun ${{ matrix.bun }})
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - node: 22
+            bun: 1.3.13
+          - node: 24
+            bun: latest
+          - node: 26
+            bun: latest
 
     steps:
       - name: Checkout
@@ -29,12 +39,12 @@ jobs:
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2.2.0
         with:
-          bun-version: latest
+          bun-version: ${{ matrix.bun }}
 
       - name: Setup Node.js
         uses: actions/setup-node@v6.4.0
         with:
-          node-version: 24
+          node-version: ${{ matrix.node }}
           package-manager-cache: false
 
       - name: Install dependencies
@@ -52,17 +62,65 @@ jobs:
         run: npm pack --dry-run --json
 
       - name: Pack artifact
-        if: github.event_name != 'pull_request'
+        if: github.event_name != 'pull_request' && matrix.node == 24
         run: npm pack --json
 
       - name: Upload package artifact
-        if: github.event_name != 'pull_request'
+        if: github.event_name != 'pull_request' && matrix.node == 24
         uses: actions/upload-artifact@v7.0.1
         with:
           name: npm-package
           path: "*.tgz"
           if-no-files-found: error
           retention-days: 7
+
+  wrappers:
+    name: Test ${{ matrix.wrapper }} with this build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # Shows what a change means for the wrappers. A breaking release has to be
+    # published before they can adopt it, so this does not block merging.
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        wrapper: [igdb-wrapper, tmdb-wrapper, anilist-wrapper]
+
+    steps:
+      - name: Checkout api-core
+        uses: actions/checkout@v7.0.0
+        with:
+          path: core
+
+      - name: Checkout wrapper
+        uses: actions/checkout@v7.0.0
+        with:
+          repository: Api-Wrappers/${{ matrix.wrapper }}
+          path: wrapper
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2.2.0
+        with:
+          bun-version: latest
+
+      - name: Pack api-core
+        working-directory: core
+        run: |
+          bun install --frozen-lockfile
+          bun pm pack --destination "$RUNNER_TEMP"
+
+      - name: Install wrapper with packed api-core
+        working-directory: wrapper
+        run: bun add "$RUNNER_TEMP"/api-wrappers-api-core-*.tgz
+
+      - name: Typecheck wrapper
+        working-directory: wrapper
+        run: bun run typecheck
+
+      - name: Test wrapper
+        if: ${{ !cancelled() }}
+        working-directory: wrapper
+        run: bun test
 
   dependency-review:
     name: Dependency review

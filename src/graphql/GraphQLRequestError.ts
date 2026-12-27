@@ -1,9 +1,10 @@
 import { ApiError, type ApiErrorDetails } from "../errors/ApiError";
+import { brandError } from "../errors/brand";
 import type { GraphQLErrorDetail } from "./types";
 
 /**
- * Thrown when a GraphQL server returns a well-formed HTTP 200 response that
- * contains a non-empty `errors` array.
+ * Thrown when a GraphQL response contains a non-empty `errors` array. `status`
+ * is the HTTP status, which is 200 for many servers.
  *
  * Extends {@link ApiError} so that code catching `ApiError` also catches
  * GraphQL-level failures. Callers that need to inspect the individual error
@@ -29,12 +30,19 @@ export class GraphQLRequestError<
 		errors: TError[],
 		partialData?: unknown,
 		cause?: unknown,
-		details?: ApiErrorDetails,
+		details?: ApiErrorDetails & { status?: number },
 	) {
 		const message = errors.map((error) => error.message).join("; ");
-		super(`GraphQL errors: ${message}`, 200, { errors }, cause, details);
+		super(
+			`GraphQL errors: ${message}`,
+			details?.status ?? 200,
+			{ errors },
+			cause,
+			details,
+		);
 		this.name = "GraphQLRequestError";
 		this.graphqlErrors = errors;
 		this.partialData = partialData;
+		brandError(this, "GraphQLRequestError");
 	}
 }

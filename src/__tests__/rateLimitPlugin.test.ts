@@ -145,7 +145,7 @@ describe("createRateLimitPlugin", () => {
 				createRateLimitPlugin({ maxConcurrent: 1 }),
 				{
 					name: "sometimes-bad",
-					priority: 10,
+					phase: "limit",
 					beforeRequest(ctx) {
 						if (!shouldThrow) return ctx;
 						shouldThrow = false;
@@ -178,7 +178,7 @@ describe("createRateLimitPlugin", () => {
 				createRateLimitPlugin({ maxConcurrent: 1 }),
 				{
 					name: "bad-after",
-					priority: 10,
+					phase: "limit",
 					afterResponse(ctx) {
 						if (!shouldThrow) return ctx;
 						shouldThrow = false;

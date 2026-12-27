@@ -5,11 +5,13 @@
 ```ts
 interface ClientConfig {
 	baseUrl: string;
+	allowedOrigins?: readonly string[];
 	defaultHeaders?: HeaderInput;
 	plugins?: ApiPlugin[];
 	transport?: Transport;
 	fetch?: FetchLike;
 	timeoutMs?: number;
+	deadlineMs?: number;
 	retry?: RetryConfig;
 	logger?: LoggerInterface;
 }
@@ -17,12 +19,14 @@ interface ClientConfig {
 
 | Field | Description |
 | --- | --- |
-| `baseUrl` | Base URL prepended to relative request paths. |
+| `baseUrl` | Base URL prepended to request paths. No query string or fragment. |
+| `allowedOrigins` | Other origins that absolute request URLs may point to. |
 | `defaultHeaders` | Headers merged into every request. |
 | `plugins` | Plugins registered for the client lifetime. |
 | `transport` | Custom request executor. Takes precedence over `fetch`. |
 | `fetch` | Custom fetch implementation used by the default transport. |
-| `timeoutMs` | Default timeout for every request. |
+| `timeoutMs` | Default limit for each attempt, response body included. |
+| `deadlineMs` | Default limit for a whole call, retries and queueing included. |
 | `retry` | Global retry policy. |
 | `logger` | Logger used for internal diagnostics. |
 
@@ -36,16 +40,20 @@ interface RequestOptions {
 	query?: QueryParams;
 	signal?: AbortSignal;
 	timeoutMs?: number;
+	deadlineMs?: number;
+	idempotent?: boolean;
 	cacheKey?: string;
+	cache?: false | CacheRequestOptions;
 	tags?: string[];
 	responseType?: ResponseType;
-	errorResponseType?: ResponseType;
+	errorResponseType?: Exclude<ResponseType, "stream">;
+	detectError?: (ctx: ResponseContext) => Error | undefined;
 }
 ```
 
-`signal` is honored while a request is waiting in the built-in rate-limit queue
-as well as during transport execution. If it is already aborted, the request
-rejects before transport starts.
+Request methods also accept `schema`, any
+[Standard Schema](https://standardschema.dev), which validates the result and
+sets its type.
 
 ## `GraphQLRequestOptions<TVariables>`
 
@@ -57,7 +65,10 @@ interface GraphQLRequestOptions<TVariables extends object = Record<string, unkno
 	headers?: HeaderInput;
 	signal?: AbortSignal;
 	timeoutMs?: number;
+	deadlineMs?: number;
+	idempotent?: boolean;
 	cacheKey?: string;
+	cache?: false | CacheRequestOptions;
 	tags?: string[];
 }
 ```
@@ -69,11 +80,13 @@ interface RetryConfig {
 	maxAttempts: number;
 	delayMs?: number;
 	jitter?: boolean;
-	retriableStatusCodes?: number[];
+	retriableStatusCodes?: readonly number[];
+	maxRetryAfterMs?: number;
 }
 ```
 
 `maxAttempts` includes the first attempt. A value of `1` means no retry.
+See [Retries](../guides/conditional-retries.md) for which requests qualify.
 
 ## Query Types
 
@@ -111,5 +124,6 @@ interface Transport {
 }
 ```
 
-Custom transports are useful for tests, tracing, custom networking layers, or
+Pass `ctx.signal` on: it aborts on the caller's signal and on timeouts, which
+the client enforces. Custom transports are useful for tests, tracing, custom networking layers, or
 non-fetch runtimes.

@@ -41,7 +41,6 @@ types while sharing one maintained HTTP layer.
 `api-core` is intended to be the foundation under Api-Wrappers packages such as:
 
 - [`@api-wrappers/tmdb-wrapper`](https://github.com/Api-Wrappers/tmdb-wrapper)
-- [`@api-wrappers/trakt-wrapper`](https://github.com/Api-Wrappers/trakt-wrapper)
 - [`@api-wrappers/igdb-wrapper`](https://github.com/Api-Wrappers/igdb-wrapper)
 - [`@api-wrappers/anilist-wrapper`](https://github.com/Api-Wrappers/anilist-wrapper)
 
@@ -70,24 +69,26 @@ need:
 - `requestWithResponse` for wrappers that need response headers, status, or
   plugin metadata.
 - GraphQL helper with typed `data` and `variables`.
-- Deterministic plugin lifecycle with `setup`, `beforeRequest`,
-  `afterResponse`, `onError`, and `dispose`.
-- Built-in auth, cache, logger, rate-limit, retry, and timeout plugins.
+- Plugins in named phases, with hooks for requests, responses, retries, errors,
+  and cleanup.
+- Built-in auth with token refresh, cache, logger, rate-limit, header
+  rate-limit, retry, and timeout plugins.
+- Retries that never repeat a write unless you say it is safe.
+- Response validation with any Standard Schema library, and a `paginate` helper.
 - Native `HeadersInit` support for default, per-request, and GraphQL headers.
 - Type guards for ergonomic `unknown` error handling in TypeScript.
 - Fetch transport with JSON bodies, raw string bodies, abort signals, and
   timeout handling.
-- Response parsing for JSON, text, and binary payloads.
+- Response parsing for JSON, text, and binary payloads, plus raw streams.
 - Query string support for primitives and repeated array values.
 - ESM and CommonJS builds with TypeScript declarations.
 
 ## Runtime support
 
-- TypeScript 5+
-- A runtime with `fetch`, `Request`, `Response`, and `AbortController`
-  available. Modern Node, Bun, browsers, and edge runtimes satisfy this.
-- For older runtimes, pass a custom `fetch` implementation or a full custom
-  `Transport`.
+- Node 22 or newer, Bun, current browsers, and edge runtimes.
+- TypeScript 5 or newer, if you use TypeScript.
+- Upgrading from 1.x? See the
+  [migration guide](docs/guides/migrating-to-v2.md).
 
 ## Installation
 
@@ -154,8 +155,8 @@ const client = createClient({
 await client.get("/account");
 ```
 
-The token is loaded for each request, so wrappers can refresh credentials
-without rebuilding the client.
+The token is loaded for each request. Add `onUnauthorized` to replace a token
+the server rejects and send the request once more.
 
 ### Retry plugin
 
@@ -177,6 +178,9 @@ const client = createClient({
 await client.get("/temporarily-flaky-resource");
 ```
 
+POST and PATCH are only retried with `idempotent: true`. See
+[Retries](docs/guides/conditional-retries.md).
+
 ### Timeout plugin
 
 ```ts
@@ -190,7 +194,8 @@ const client = createClient({
 await client.get("/slow-report");
 ```
 
-Requests that exceed the timeout throw `TimeoutError`.
+Requests that exceed the timeout throw `TimeoutError`. The limit applies to each
+attempt and covers the response body. Use `deadlineMs` to limit the whole call.
 
 ### GraphQL request
 
@@ -334,7 +339,9 @@ const client = createClient({
 | --- | --- |
 | `baseUrl` | Base URL prepended to relative request paths. |
 | `defaultHeaders` | Headers merged into every request. Per-request headers win. |
-| `timeoutMs` | Default request timeout. Can be overridden per request. |
+| `allowedOrigins` | Other origins that absolute request URLs may point to. |
+| `timeoutMs` | Default timeout for each attempt, body included. |
+| `deadlineMs` | Default limit for a whole call, retries included. |
 | `retry` | Global retry policy. Can be overridden by `createRetryPlugin`. |
 | `plugins` | Plugin list for auth, cache, logging, rate limiting, etc. |
 | `transport` | Full request executor override, useful in tests. |
@@ -375,7 +382,7 @@ client.post<T>(path, body, options);
 client.put<T>(path, body, options);
 client.patch<T>(path, body, options);
 client.delete<T>(path, options);
-client.head<T>(path, options);
+client.head(path, options); // returns Headers
 client.options<T>(path, options);
 client.request<T>(path, { method: "POST", body });
 ```
@@ -447,123 +454,42 @@ const data = await client.graphql<GetMediaQuery, GetMediaVariables>("/", {
 console.log(data.Media.title.romaji);
 ```
 
-GraphQL uses the same transport, plugin lifecycle, retry policy, timeout
-handling, and error classes as REST requests.
+GraphQL uses the same transport, plugin lifecycle, timeout handling, and error
+classes as REST requests. Queries are retried; mutations are not unless marked
+`idempotent`.
 
 ## Built-In Plugins
 
-Plugins are ordinary objects that run through a deterministic lifecycle. Lower
-priority values run earlier in `beforeRequest`; higher values run earlier in
-`afterResponse`.
+| Plugin | Purpose |
+| --- | --- |
+| `createAuthPlugin` | Adds a token, and can refresh it after a 401. |
+| `createCachePlugin` | Caches responses and joins identical requests. |
+| `createRateLimitPlugin` | Limits concurrency, spacing, or requests per interval. |
+| `createHeaderRateLimitPlugin` | Follows the limits an API reports in its headers. |
+| `createRetryPlugin` | Changes the retry policy for matching requests. |
+| `createTimeoutPlugin` | Sets the timeout from the plugin pipeline. |
+| `createLoggerPlugin` | Logs requests, responses, retries, and errors. |
 
-### Auth
+They can be listed in any order. See
+[Built-in plugins](docs/guides/built-in-plugins.md) for options and examples.
 
-```ts
-createAuthPlugin("static-token");
-createAuthPlugin(() => tokenStore.getAccessToken());
-createAuthPlugin({
-	getToken: () => apiKey,
-	headerName: "x-api-key",
-	scheme: null,
-});
-```
-
-The default header is:
-
-```txt
-authorization: Bearer <token>
-```
-
-### Retry
+## Pagination
 
 ```ts
-createRetryPlugin({
-	maxAttempts: 3,
-	delayMs: 300,
-	jitter: true,
-	retriableStatusCodes: [429, 500, 502, 503, 504],
-});
-```
+import { paginate } from "@api-wrappers/api-core";
 
-`429` responses respect `retry-after` when present. Numeric values are treated
-as seconds; HTTP-date values are also supported.
-
-### Timeout
-
-```ts
-createTimeoutPlugin({ timeoutMs: 30_000 });
-```
-
-Timeouts throw `TimeoutError`.
-
-### Rate Limit
-
-```ts
-createRateLimitPlugin({
-	maxConcurrent: 4,
-	minTimeMs: 250,
-});
-```
-
-```ts
-createRateLimitPlugin({
-	maxRequestsPerInterval: 30,
-	intervalMs: 60_000,
-});
-```
-
-The limiter releases slots on successful responses, transport failures, and
-plugin failures. Queued requests also observe `RequestOptions.signal`: if the
-caller aborts before the request acquires a slot, the queued item is removed and
-the request rejects with the abort reason without reaching the transport.
-
-### Cache
-
-```ts
-import { createCachePlugin, MemoryStore } from "@api-wrappers/api-core";
-
-const cache = createCachePlugin({
-	store: new MemoryStore(),
-	ttlMs: 60_000,
-	methods: ["GET"],
+const movies = paginate({
+	start: 1,
+	fetchPage: (page) => client.get<MoviePage>("/movies", { query: { page } }),
+	getItems: (page) => page.results,
+	getNext: (page, number) =>
+		number < page.total_pages ? number + 1 : undefined,
+	maxItems: 100,
 });
 
-const client = createClient({
-	baseUrl: "https://api.example.com",
-	plugins: [cache],
-});
-
-await client.get("/users/1", { tags: ["user"] });
-await cache.invalidate("GET:https://api.example.com/users/1");
-await cache.invalidateByTag("user");
+for await (const movie of movies) console.log(movie.title);
+for await (const page of movies.pages()) console.log(page.results.length);
 ```
-
-Cache hits skip the transport and set `meta["cache.served"]`.
-
-### Logger
-
-```ts
-createLoggerPlugin({
-	logRequest: true,
-	logResponse: true,
-	logError: true,
-	logBody: false,
-	logger: console,
-});
-```
-
-Request bodies are not logged by default. To log payloads in a trusted
-environment, opt in with `logBody: true` and use `redactBody` to remove tokens,
-secrets, or user data before records reach your logger.
-
-```ts
-createLoggerPlugin({
-	logBody: true,
-	redactBody: () => ({ token: "[redacted]" }),
-});
-```
-
-Pass a structured logger or no-op logger to control diagnostics.
 
 ## Custom Plugins
 
@@ -573,7 +499,6 @@ import type { ApiPlugin } from "@api-wrappers/api-core";
 export function createClientIdPlugin(clientId: string): ApiPlugin {
 	return {
 		name: "client-id",
-		priority: 2,
 		beforeRequest(ctx) {
 			return {
 				...ctx,
@@ -591,10 +516,12 @@ Hooks may return a new context or `undefined` to keep the current one.
 
 | Hook | When it runs |
 | --- | --- |
-| `setup(client)` | Once, lazily before the first request. |
-| `beforeRequest(ctx)` | Before transport execution. |
-| `afterResponse(ctx)` | After response parsing. |
-| `onError(error, ctx)` | For transport, HTTP, and plugin failures. |
+| `setup(host)` | Once, before the first request. |
+| `beforeRequest(ctx)` | Before each attempt. |
+| `afterResponse(ctx)` | After each response, including error responses. |
+| `onRetry(event, ctx)` | When a failed attempt will be repeated. |
+| `onError(error, ctx)` | Once, with the error the caller gets. |
+| `onFinish(ctx)` | Once, however the request ended. |
 | `dispose()` | When `client.dispose()` is called. |
 
 Read [docs/guides/plugins.md](docs/guides/plugins.md) for the full plugin
@@ -627,78 +554,41 @@ try {
 
 | Error | Meaning |
 | --- | --- |
-| `ApiError` | Non-2xx HTTP response after retries are exhausted. |
-| `RateLimitError` | HTTP 429 response. Includes `retryAfterMs` when available. |
-| `TimeoutError` | Request exceeded timeout. |
+| `ApiError` | Any failed response. Base class of the next five. |
+| `AuthError` | HTTP 401 or 403. |
+| `NotFoundError` | HTTP 404. |
+| `RateLimitError` | HTTP 429. Includes `retryAfterMs` when available. |
+| `ParseError` | Successful response that is not valid JSON. |
 | `GraphQLRequestError` | GraphQL response contained an `errors` array. |
+| `TimeoutError` | `timeoutMs` or `deadlineMs` ran out. |
+| `ValidationError` | Response did not match its `schema`. |
 
 ## Testing
 
-Use a custom transport for deterministic tests:
-
 ```ts
-import { BaseHttpClient } from "@api-wrappers/api-core";
+import { createClient } from "@api-wrappers/api-core";
+import { createMockTransport, jsonResponse } from "@api-wrappers/api-core/testing";
 
-const client = new BaseHttpClient({
-	baseUrl: "https://api.example.com",
-	transport: {
-		execute: async (ctx) =>
-			new Response(JSON.stringify({ url: ctx.url }), {
-				headers: { "content-type": "application/json" },
-			}),
-	},
-});
+const transport = createMockTransport([jsonResponse({ id: 1 })]);
+const client = createClient({ baseUrl: "https://api.example.com", transport });
+
+await client.get("/users/1");
+console.log(transport.requests[0]?.url);
 ```
 
-This exercises the client, request options, plugins, and error handling without
-making network calls.
+Plugins, retries, and error handling still run. See
+[Testing](docs/guides/testing.md).
 
 ## Package Exports
 
-```ts
-import {
-	ApiError,
-	BaseHttpClient,
-	createAuthPlugin,
-	createCachePlugin,
-	createClient,
-	createLoggerPlugin,
-	createRateLimitPlugin,
-	createRetryPlugin,
-	createTimeoutPlugin,
-	gql,
-	GraphQLRequestError,
-	isApiCoreError,
-	isApiError,
-	isGraphQLRequestError,
-	isRateLimitError,
-	isTimeoutError,
-	MemoryStore,
-	RateLimitError,
-	TimeoutError,
-} from "@api-wrappers/api-core";
+| Import | Contents |
+| --- | --- |
+| `@api-wrappers/api-core` | Everything except the testing helpers. |
+| `@api-wrappers/api-core/graphql` | Only the GraphQL helpers and `gql`. |
+| `@api-wrappers/api-core/testing` | `createMockTransport` and `jsonResponse`. |
 
-import type {
-	ApiCoreError,
-	ApiPlugin,
-	ApiResponse,
-	ClientConfig,
-	FetchLike,
-	HeaderInput,
-	QueryParams,
-	RequestContext,
-	RequestOptions,
-	ResponseContext,
-	Transport,
-} from "@api-wrappers/api-core";
-```
-
-The package publishes:
-
-- ESM: `dist/index.mjs`
-- CommonJS: `dist/index.cjs`
-- Type declarations for both module formats
-- README, license, changelog, roadmap, contributing guide, and docs
+All three ship as ESM and CommonJS with type declarations. See the
+[full export list](docs/reference/exports.md).
 
 ## More Documentation
 
@@ -708,6 +598,7 @@ The package publishes:
   the first request.
 - [Examples](docs/examples.md): copy-pasteable REST, plugin, GraphQL,
   transport, and error-handling examples.
+- [Migrating to 2.0](docs/guides/migrating-to-v2.md): every breaking change.
 - [REST requests](docs/guides/rest-requests.md): methods, query params, request
   bodies, abort signals, and response metadata.
 - [Built-in plugins](docs/guides/built-in-plugins.md): auth, retry, timeout,
@@ -736,7 +627,9 @@ bun run smoke:package
 `dist` is generated by `tsdown`. The published package includes `dist`, `docs`,
 `README.md`, `LICENSE`, `CHANGELOG.md`, `CONTRIBUTING.md`, `ROADMAP.md`, and
 `package.json`. `bun run smoke:package` packs the project into a temporary
-consumer and verifies both ESM import and CommonJS require from the package root.
+consumer and verifies ESM import and CommonJS require for every entry point.
+`bun run check:runtime` runs the build on your Node version against a local
+server, and `bun run size` checks bundle sizes.
 
 ## Release process
 

@@ -1,4 +1,4 @@
-import type { HeaderInput } from "../types/common";
+import type { RequestOptions } from "../client/types";
 
 /**
  * The shape of a single error object inside a GraphQL `errors` array,
@@ -39,16 +39,28 @@ export interface GraphQLResponse<
 	extensions?: Record<string, unknown>;
 }
 
+/** Request settings that apply to GraphQL calls unchanged. */
+export type GraphQLTransportOptions = Pick<
+	RequestOptions,
+	| "cache"
+	| "cacheKey"
+	| "deadlineMs"
+	| "headers"
+	| "idempotent"
+	| "signal"
+	| "tags"
+	| "timeoutMs"
+>;
+
 /**
- * Options for {@link BaseHttpClient.graphql}.
+ * Options for {@link BaseHttpClient.graphql}. `idempotent` defaults to `true`
+ * for queries and `false` for mutations.
  *
- * @typeParam TVariables - Shape of the variables object. Defaults to
- * `Record<string, unknown>`. Provide a specific type for compile-time
- * variable checking.
+ * @typeParam TVariables - Shape of the variables object.
  */
 export interface GraphQLRequestOptions<
 	TVariables extends object = Record<string, unknown>,
-> {
+> extends GraphQLTransportOptions {
 	/**
 	 * The GraphQL query or mutation document string.
 	 * @example `query GetUser($id: ID!) { user(id: $id) { name } }`
@@ -56,33 +68,6 @@ export interface GraphQLRequestOptions<
 	query: string;
 	/** Variables to substitute into the document. */
 	variables?: TVariables;
-	/**
-	 * Name of the operation to execute when the document contains multiple
-	 * named operations.
-	 */
+	/** Operation to execute when the document contains several. */
 	operationName?: string;
-	/**
-	 * Additional headers merged on top of `ClientConfig.defaultHeaders` for
-	 * this request only. `content-type: application/json` is always set.
-	 */
-	headers?: HeaderInput;
-	/** Optional caller-provided abort signal. Composes with `timeoutMs`. */
-	signal?: AbortSignal;
-	/**
-	 * Per-request timeout override in milliseconds. Throws
-	 * {@link TimeoutError} when exceeded.
-	 */
-	timeoutMs?: number;
-	/**
-	 * Explicit cache key for {@link createCachePlugin}. The cache plugin
-	 * skips POST requests by default — provide this to opt a specific
-	 * operation into caching.
-	 * @example `"gql:GetUser:${userId}"`
-	 */
-	cacheKey?: string;
-	/**
-	 * Arbitrary string tags passed through to the `RequestContext`. Useful
-	 * for metrics grouping or cache invalidation in custom plugins.
-	 */
-	tags?: string[];
 }

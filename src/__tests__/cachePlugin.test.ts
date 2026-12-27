@@ -2,6 +2,8 @@ import { describe, expect, it } from "bun:test";
 import { BaseHttpClient } from "../client/BaseHttpClient";
 import { createCachePlugin } from "../plugins/cache/cachePlugin";
 import { MemoryStore } from "../plugins/cache/memoryStore";
+import type { CacheEntry } from "../plugins/cache/types";
+import { tick } from "./support";
 
 function jsonResponse(body: unknown, status = 200): Response {
 	return new Response(JSON.stringify(body), {
@@ -42,7 +44,6 @@ describe("cachePlugin", () => {
 			plugins: [
 				{
 					name: "observer",
-					priority: 10,
 					afterResponse(ctx) {
 						servedFlags.push(ctx.meta["cache.served"]);
 						return ctx;
@@ -99,14 +100,15 @@ describe("cachePlugin", () => {
 		await client.get("/search", {
 			query: { genre: [1, 2], ignored: null },
 		});
-		const second = await client.get<{ calls: number }>("/search", {
-			query: { genre: [1, 2] },
-		});
+		const second = await client.requestWithResponse<{ calls: number }>(
+			"/search",
+			{ query: { genre: [1, 2] } },
+		);
 
-		expect(second.calls).toBe(1);
+		expect(second.data.calls).toBe(1);
 		expect(calls).toBe(1);
 
-		await cache.invalidate("GET:https://api.test/search?genre=1&genre=2");
+		await cache.invalidate(second.meta["cache.key"] as string);
 		await client.get("/search", { query: { genre: [1, 2] } });
 		expect(calls).toBe(2);
 	});
@@ -160,7 +162,6 @@ describe("cachePlugin", () => {
 			plugins: [
 				{
 					name: "bigint-transform",
-					priority: 30,
 					afterResponse(ctx) {
 						return { ...ctx, parsedBody: 1n };
 					},
@@ -183,25 +184,53 @@ describe("cachePlugin", () => {
 	});
 });
 
+const entry = (body: unknown, tags: string[] = []): CacheEntry => ({
+	body,
+	status: 200,
+	headers: [],
+	freshUntil: null,
+	tags,
+});
+
 describe("MemoryStore", () => {
 	it("returns undefined for missing keys", () => {
-		const store = new MemoryStore();
-		expect(store.get("missing")).toBeUndefined();
+		expect(new MemoryStore().get("missing")).toBeUndefined();
 	});
 
 	it("expires entries after ttlMs", async () => {
 		const store = new MemoryStore();
-		store.set("key", "value", 10);
-		await new Promise((r) => setTimeout(r, 20));
+		store.set("key", entry("value"), 10);
+		await tick(20);
 		expect(store.get("key")).toBeUndefined();
 	});
 
-	it("clears all entries", () => {
+	it("frees expired entries that are never read", async () => {
 		const store = new MemoryStore();
-		store.set("a", 1);
-		store.set("b", 2);
-		store.clear();
-		expect(store.get("a")).toBeUndefined();
+		for (let i = 0; i < 100; i++) store.set(`k${i}`, entry(i), 1);
+		await tick(10);
+		store.set("fresh", entry(1), 1_000);
+		expect(store.size).toBe(1);
+	});
+
+	it("drops the least recently used entry beyond maxEntries", () => {
+		const store = new MemoryStore({ maxEntries: 2 });
+		store.set("a", entry(1));
+		store.set("b", entry(2));
+		store.get("a");
+		store.set("c", entry(3));
+		expect(store.get("a")?.body).toBe(1);
 		expect(store.get("b")).toBeUndefined();
+		expect(store.get("c")?.body).toBe(3);
+	});
+
+	it("deletes by tag and clears", () => {
+		const store = new MemoryStore();
+		store.set("a", entry(1, ["user"]));
+		store.set("b", entry(2));
+		store.deleteByTag("user");
+		expect(store.get("a")).toBeUndefined();
+		expect(store.get("b")?.body).toBe(2);
+		store.clear();
+		expect(store.size).toBe(0);
 	});
 });

@@ -73,7 +73,7 @@ describe("BaseHttpClient.graphql()", () => {
 		expect(body.operationName).toBe("GetUser");
 	});
 
-	it("passes an abort signal through to the request context", async () => {
+	it("gives the transport an abort signal", async () => {
 		let captured: RequestContext | undefined;
 		const abortController = new AbortController();
 
@@ -90,7 +90,7 @@ describe("BaseHttpClient.graphql()", () => {
 			signal: abortController.signal,
 		});
 
-		expect(captured?.signal).toBe(abortController.signal);
+		expect(captured?.signal).toBeInstanceOf(AbortSignal);
 	});
 
 	it("exports a passthrough gql template tag", () => {

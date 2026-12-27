@@ -1,35 +1,80 @@
-import type { CacheStore } from "./types";
+import type { CacheEntry, CacheStore } from "./types";
 
-interface CacheEntry {
-	value: unknown;
-	expiresAt: number | null;
+interface StoredEntry {
+	entry: CacheEntry;
+	expiresAt: number;
 }
 
-export class MemoryStore implements CacheStore {
-	private readonly store = new Map<string, CacheEntry>();
+export interface MemoryStoreOptions {
+	/** Oldest-used entries are dropped beyond this. Defaults to `1000`. */
+	maxEntries?: number;
+}
 
-	get(key: string): unknown | undefined {
-		const entry = this.store.get(key);
-		if (!entry) return undefined;
-		if (entry.expiresAt !== null && Date.now() > entry.expiresAt) {
-			this.store.delete(key);
-			return undefined;
+/** In-process store with a size limit. Entries are copied in and out. */
+export class MemoryStore implements CacheStore {
+	/** Ordered from least to most recently used. */
+	private readonly entries = new Map<string, StoredEntry>();
+	private readonly maxEntries: number;
+	/** Nothing expires before this, so writes can skip looking until then. */
+	private nextExpiry = Number.POSITIVE_INFINITY;
+
+	constructor(options: MemoryStoreOptions = {}) {
+		this.maxEntries = options.maxEntries ?? 1_000;
+		if (!(this.maxEntries >= 1)) {
+			throw new RangeError("maxEntries must be at least 1");
 		}
-		return entry.value;
 	}
 
-	set(key: string, value: unknown, ttlMs?: number): void {
-		this.store.set(key, {
-			value,
-			expiresAt: ttlMs != null ? Date.now() + ttlMs : null,
-		});
+	get size(): number {
+		return this.entries.size;
+	}
+
+	get(key: string): CacheEntry | undefined {
+		const stored = this.entries.get(key);
+		if (!stored) return undefined;
+		this.entries.delete(key);
+		if (Date.now() >= stored.expiresAt) return undefined;
+		this.entries.set(key, stored);
+		return structuredClone(stored.entry);
+	}
+
+	set(key: string, entry: CacheEntry, ttlMs?: number): void {
+		const now = Date.now();
+		if (now >= this.nextExpiry) this.dropExpired(now);
+
+		const expiresAt = ttlMs === undefined ? Infinity : now + ttlMs;
+		this.nextExpiry = Math.min(this.nextExpiry, expiresAt);
+		this.entries.delete(key);
+		this.entries.set(key, { entry: structuredClone(entry), expiresAt });
+
+		if (this.entries.size > this.maxEntries) {
+			for (const oldest of this.entries.keys()) {
+				this.entries.delete(oldest);
+				break;
+			}
+		}
 	}
 
 	delete(key: string): void {
-		this.store.delete(key);
+		this.entries.delete(key);
+	}
+
+	deleteByTag(tag: string): void {
+		for (const [key, { entry }] of this.entries) {
+			if (entry.tags.includes(tag)) this.entries.delete(key);
+		}
 	}
 
 	clear(): void {
-		this.store.clear();
+		this.entries.clear();
+		this.nextExpiry = Number.POSITIVE_INFINITY;
+	}
+
+	private dropExpired(now: number): void {
+		this.nextExpiry = Number.POSITIVE_INFINITY;
+		for (const [key, { expiresAt }] of this.entries) {
+			if (now >= expiresAt) this.entries.delete(key);
+			else this.nextExpiry = Math.min(this.nextExpiry, expiresAt);
+		}
 	}
 }

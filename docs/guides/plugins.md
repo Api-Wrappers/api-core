@@ -1,56 +1,41 @@
 # Plugins
 
-Plugins let wrappers add behavior around every request without duplicating HTTP
-plumbing in endpoint classes.
+Plugins add behaviour around every request without repeating HTTP code in each
+endpoint.
 
-## Lifecycle
+## Phases
 
-| Hook | When it runs | Order |
-| --- | --- | --- |
-| `setup(client)` | Once before the first request | Lower priority first |
-| `beforeRequest(ctx)` | Before transport execution | Lower priority first |
-| `afterResponse(ctx)` | After response parsing | Higher priority first |
-| `onError(error, ctx)` | When the request pipeline throws | Registered order |
-| `dispose()` | When `client.dispose()` is called | Higher priority first |
+`phase` decides where a plugin sits. `beforeRequest` runs from the top of this
+table down, and `afterResponse` runs back up. Plugins in the same phase run in
+the order they were registered.
 
-Returning `undefined` keeps the current context. Return a new object to mutate
-request or response state.
+| Phase | Purpose |
+| --- | --- |
+| `observe` | Logging, metrics, tracing |
+| `request` (default) | Change the request or the parsed result |
+| `auth` | Add credentials |
+| `cache` | Answer without the network |
+| `limit` | Wait for permission to use the network |
 
-## Request Context
+## Hooks
 
-```ts
-interface RequestContext {
-	url: string;
-	method: HttpMethod;
-	headers: Record<string, string>;
-	body?: unknown;
-	query?: QueryParams;
-	signal?: AbortSignal;
-	meta: Record<string, unknown>;
-	cacheKey?: string;
-	tags?: string[];
-	retryCount: number;
-	attempt: number;
-	timeoutMs?: number;
-	syntheticResponse?: Response;
-}
-```
+| Hook | When it runs |
+| --- | --- |
+| `setup(host)` | Once per client, before its first request |
+| `beforeRequest(ctx)` | Before each attempt |
+| `afterResponse(ctx)` | After each attempt that got a response, including errors |
+| `onRetry(event, ctx)` | When an attempt failed and another will follow |
+| `onError(error, ctx)` | Once, with the error the caller will get |
+| `onFinish(ctx)` | Once, however the request ended |
+| `dispose()` | When `client.dispose()` is called |
 
-Use `meta` for plugin state and namespace keys, for example
-`"metrics.startedAt"` or `"auth.token"`.
+`beforeRequest` and `afterResponse` may return a new context. Returning nothing
+keeps the current one. Errors thrown in `onRetry`, `onError`, and `onFinish` are
+logged and do not affect the request.
 
-## Response Context
+Add plugins through `ClientConfig.plugins`, or later with `client.use(plugin)`.
 
-```ts
-interface ResponseContext {
-	request: RequestContext;
-	response: Response;
-	parsedBody?: unknown;
-	meta: Record<string, unknown>;
-}
-```
-
-## Example Plugin
+## Example
 
 ```ts
 import type { ApiPlugin } from "@api-wrappers/api-core";
@@ -58,65 +43,83 @@ import type { ApiPlugin } from "@api-wrappers/api-core";
 export function createClientIdPlugin(clientId: string): ApiPlugin {
 	return {
 		name: "client-id",
-		priority: 2,
 		beforeRequest(ctx) {
-			return {
-				...ctx,
-				headers: {
-					...ctx.headers,
-					"client-id": clientId,
-				},
-			};
+			return { ...ctx, headers: { ...ctx.headers, "client-id": clientId } };
 		},
 	};
 }
 ```
 
-## Measuring Duration
+## Keeping State
+
+`ctx` is copied as it passes through plugins, but `ctx.scope` is the same object
+for the whole request, retries included. Use it as a `WeakMap` key. State stays
+private to the plugin instance, and one instance can serve several clients.
 
 ```ts
-export function createTimingPlugin(): ApiPlugin {
+export function createTracingPlugin(tracer: Tracer): ApiPlugin {
+	const spans = new WeakMap<object, Span>();
+
 	return {
-		name: "timing",
-		priority: 10,
+		name: "tracing",
+		phase: "observe",
 		beforeRequest(ctx) {
+			const span = spans.get(ctx.scope) ?? tracer.startSpan(ctx.method);
+			spans.set(ctx.scope, span);
 			return {
 				...ctx,
-				meta: { ...ctx.meta, "timing.startedAt": Date.now() },
+				headers: { ...ctx.headers, traceparent: span.traceparent },
 			};
 		},
-		afterResponse(ctx) {
-			const startedAt = ctx.request.meta["timing.startedAt"] as number;
-			return {
-				...ctx,
-				meta: {
-					...ctx.meta,
-					"timing.durationMs": Date.now() - startedAt,
-				},
-			};
+		onRetry({ attempt, delayMs }, ctx) {
+			spans.get(ctx.scope)?.addEvent("retry", { attempt, delayMs });
+		},
+		onError(error, ctx) {
+			spans.get(ctx.scope)?.recordException(error);
+		},
+		onFinish(ctx) {
+			spans.get(ctx.scope)?.end();
 		},
 	};
 }
 ```
 
-## Short-Circuiting The Network
+`ctx.meta` is for values that other plugins should see. `meta` on the response
+context is returned to the caller by `requestWithResponse`.
 
-Set `syntheticResponse` in `beforeRequest` to skip the transport. This is how
-cache-style plugins return stored responses.
+## Changing The Outcome
+
+In `afterResponse`, `ctx.error` is the error the response will be thrown as, or
+`undefined` for a success. Clear it to recover, or set it to fail:
 
 ```ts
-beforeRequest(ctx) {
-	const cached = cache.get(ctx.url);
-	if (!cached) return ctx;
-
-	return {
-		...ctx,
-		syntheticResponse: new Response(JSON.stringify(cached), {
-			status: 200,
-			headers: { "content-type": "application/json" },
-		}),
-	};
-}
+const missingAsNull: ApiPlugin = {
+	name: "missing-as-null",
+	afterResponse(ctx) {
+		if (ctx.response.status !== 404) return;
+		return { ...ctx, error: undefined, parsedBody: null };
+	},
+};
 ```
 
-`afterResponse` still runs, so downstream plugins see a normal response shape.
+For APIs that report errors inside a 200 response, `detectError` in the request
+options is simpler.
+
+Return `resend: true` to send the request once more without using up a retry.
+That is how the auth plugin recovers from a 401.
+
+## Answering Without The Network
+
+Set `syntheticResponse` in `beforeRequest`. Plugins further in are skipped.
+
+```ts
+const offline: ApiPlugin = {
+	name: "offline",
+	phase: "cache",
+	beforeRequest(ctx) {
+		const saved = snapshots.get(ctx.url);
+		if (!saved) return;
+		return { ...ctx, syntheticResponse: Response.json(saved) };
+	},
+};
+```

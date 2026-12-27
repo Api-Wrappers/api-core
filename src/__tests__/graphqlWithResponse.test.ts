@@ -36,13 +36,11 @@ describe("graphqlWithResponse", () => {
 			query: QUERY,
 			tags: ["viewer"],
 		});
-		expect(captured).toBeDefined();
-		const request = captured as RequestContext;
 
 		expect(result.data.Viewer.id).toBe(1);
 		expect(result.extensions).toEqual({ traceId: "trace-1" });
 		expect(result.response.headers.get("x-ratelimit-remaining")).toBe("89");
-		expect(result.request).toBe(request);
+		expect(result.request.scope).toBe(captured?.scope as object);
 		expect(result.request.tags).toEqual(["viewer"]);
 	});
 

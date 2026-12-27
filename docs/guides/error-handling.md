@@ -1,23 +1,29 @@
 # Error Handling
 
-The client throws typed errors for HTTP failures, rate limits, timeouts, and
-GraphQL application errors.
-
-## Error Types
-
 | Error | When it is thrown | Useful fields |
 | --- | --- | --- |
-| `ApiError` | Non-2xx HTTP response after retries are exhausted, or a malformed GraphQL envelope | `status`, `responseBody`, `headers`, `url`, `cause` |
-| `RateLimitError` | HTTP 429 response | `retryAfterMs`, `responseBody` |
-| `TimeoutError` | Request timeout | `cause` |
-| `GraphQLRequestError` | GraphQL response contains a non-empty `errors` array | `graphqlErrors`, `partialData` |
+| `ApiError` | Any failed response. Base class of the next five | `status`, `responseBody`, `headers`, `method`, `url` |
+| `AuthError` | 401 or 403 | |
+| `NotFoundError` | 404 | |
+| `RateLimitError` | 429, or a rate limiter that would wait too long | `retryAfterMs` |
+| `ParseError` | A successful response that is not valid JSON | `responseBody` is the raw text |
+| `GraphQLRequestError` | A GraphQL response with `errors`, whatever its status except 429 | `graphqlErrors`, `partialData` |
+| `TimeoutError` | `timeoutMs` or `deadlineMs` ran out | |
+| `ValidationError` | A response did not match its `schema` | `issues` |
+| `PluginError` | A plugin threw something unexpected | `plugin`, `hook`, `cause` |
+
+An aborted request rejects with the signal's reason. A failed connection rejects
+with the error from `fetch`.
 
 ## Handling Errors
+
+Use the guards. Unlike `instanceof`, they work when two versions of `api-core`
+are installed. Check specific errors before `isApiError`.
 
 ```ts
 import {
 	isApiError,
-	isGraphQLRequestError,
+	isNotFoundError,
 	isRateLimitError,
 	isTimeoutError,
 } from "@api-wrappers/api-core";
@@ -25,48 +31,51 @@ import {
 try {
 	await client.get("/resource");
 } catch (error) {
-	if (isRateLimitError(error)) {
+	if (isNotFoundError(error)) {
+		console.log("missing");
+	} else if (isRateLimitError(error)) {
 		console.log("retry after", error.retryAfterMs);
 	} else if (isTimeoutError(error)) {
-		console.log("request timed out");
-	} else if (isGraphQLRequestError(error)) {
-		console.log(error.graphqlErrors);
+		console.log("timed out");
 	} else if (isApiError(error)) {
 		console.log(error.status, error.responseBody);
+	} else {
+		throw error;
 	}
 }
 ```
 
-## HTTP Errors
+## Errors In Successful Responses
 
-For non-2xx responses, the client parses the response body first and stores it
-on `error.responseBody`.
-
-```ts
-try {
-	await client.get("/missing");
-} catch (error) {
-	if (isApiError(error)) {
-		console.log(error.status);
-		console.log(error.responseBody);
-	}
-}
-```
-
-## Rate Limits
-
-`RateLimitError.retryAfterMs` is set when the server provides `retry-after`.
+Some APIs answer 200 with an error in the body. `detectError` turns that into a
+thrown error, which is also kept out of the cache:
 
 ```ts
-if (isRateLimitError(error) && error.retryAfterMs) {
-	await sleep(error.retryAfterMs);
-}
+await client.get("/item", {
+	detectError: ({ parsedBody, response }) => {
+		const body = parsedBody as { success?: boolean; message?: string };
+		if (body.success !== false) return undefined;
+		return new ApiError(body.message ?? "Failed", response.status, body);
+	},
+});
 ```
+
+For a failed response, `ctx.error` holds the default error. Return nothing to
+keep it.
+
+## Logging Errors
+
+`error.url` has no query string, and `JSON.stringify(error)` leaves out headers
+and body. Those are still on the error object, so take care when logging the
+object itself.
 
 ## Plugin Errors
 
-When `beforeRequest` or `afterResponse` throws, the error is wrapped as a
-`PluginError` with the plugin name in the message. `onError` handlers still run.
+An unexpected error in `setup` is passed on as it is. In `beforeRequest`,
+`afterResponse`, and `dispose` it is wrapped in a `PluginError`. Errors that
+api-core defines, such as a `TimeoutError` from a token request, are not
+wrapped.
 
-Errors thrown inside `onError` handlers are logged through the configured logger
-and do not stop other `onError` handlers.
+```ts
+const original = unwrapPluginError(error);
+```

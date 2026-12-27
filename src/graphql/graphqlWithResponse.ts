@@ -8,12 +8,8 @@ import type { GraphQLRequestOptions } from "./types";
 export type { GraphQLApiResponse, GraphQLClientLike } from "./executeGraphQL";
 
 /**
- * Executes a GraphQL operation while retaining the raw response, request
+ * Like {@link BaseHttpClient.graphql}, but keeps the raw response, request
  * context, plugin metadata, and GraphQL extensions.
- *
- * GraphQL application errors and malformed envelopes are reported to the
- * client's plugins through `onError` before being thrown, matching
- * {@link BaseHttpClient.graphql}.
  */
 export async function graphqlWithResponse<
 	TData = unknown,

@@ -129,7 +129,6 @@ import type { ApiPlugin } from "@api-wrappers/api-core";
 
 const createClientIdPlugin = (clientId: string): ApiPlugin => ({
 	name: "client-id",
-	priority: 5,
 	beforeRequest(ctx) {
 		return {
 			...ctx,

@@ -1,10 +1,7 @@
 import type { MaybePromise } from "../../types/common";
 
 export interface AuthPluginOptions {
-	/**
-	 * Returns the token to attach to each request. Called per request so
-	 * wrappers can refresh credentials without rebuilding the client.
-	 */
+	/** Returns the token for a request. Called before every attempt. */
 	getToken: () => MaybePromise<string | null | undefined>;
 	/** Header name to set. Defaults to `authorization`. */
 	headerName?: string;
@@ -13,4 +10,10 @@ export interface AuthPluginOptions {
 	 * token value without a scheme.
 	 */
 	scheme?: string | null;
+	/**
+	 * Called when the server answers 401, with the rejected token. Drop or
+	 * refresh it here; the request is then sent once more with a new
+	 * `getToken()` result. Requests that fail together share one call.
+	 */
+	onUnauthorized?: (rejectedToken: string) => MaybePromise<void>;
 }

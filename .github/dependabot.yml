@@ -12,3 +12,14 @@ updates:
       github-actions:
         patterns:
           - "*"
+
+  - package-ecosystem: "bun"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "08:00"
+      timezone: "UTC"
+    groups:
+      development-dependencies:
+        dependency-type: "development"

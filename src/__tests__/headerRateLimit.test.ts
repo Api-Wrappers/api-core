@@ -1,16 +1,9 @@
 import { describe, expect, it } from "bun:test";
-import type { RequestContext } from "../context/RequestContext";
 import type { ResponseContext } from "../context/ResponseContext";
 import { createHeaderRateLimitPlugin } from "../plugins/headerRateLimit/headerRateLimitPlugin";
+import { requestContext } from "./support";
 
-const request: RequestContext = {
-	url: "https://api.test/graphql",
-	method: "POST",
-	headers: {},
-	meta: {},
-	retryCount: 0,
-	attempt: 0,
-};
+const request = requestContext({ method: "POST" });
 
 function response(headers: HeadersInit): ResponseContext {
 	return {
@@ -42,27 +35,25 @@ describe("createHeaderRateLimitPlugin", () => {
 		await plugin.beforeRequest?.(request);
 
 		expect(waits).toEqual([2_000]);
-		expect(plugin.getState()).toEqual({
-			limit: 90,
-			remaining: 0,
-			resetAt: 3_000,
-			blockedUntil: 3_000,
-		});
+		// The window reset, and this request took one from the new budget.
+		expect(plugin.getState()).toEqual({ limit: 90, remaining: 89 });
 	});
 
 	it("honours Retry-After independently of remaining headers", async () => {
+		let currentTime = 10_000;
 		const waits: number[] = [];
 		const plugin = createHeaderRateLimitPlugin({
-			now: () => 10_000,
+			now: () => currentTime,
 			wait: async (ms) => {
 				waits.push(ms);
+				currentTime += ms;
 			},
 		});
 
 		await plugin.afterResponse?.(response({ "retry-after": "5" }));
+		expect(plugin.getState().blockedUntil).toBe(15_000);
 		await plugin.beforeRequest?.(request);
 
 		expect(waits).toEqual([5_000]);
-		expect(plugin.getState().blockedUntil).toBe(15_000);
 	});
 });

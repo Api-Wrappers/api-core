@@ -18,12 +18,13 @@ network calls.
 
 ## Guides
 
+- [Migrating to 2.0](guides/migrating-to-v2.md): every breaking change from 1.x.
+- [Retries](guides/conditional-retries.md): what is retried, waits, and limits.
 - [Plugins](guides/plugins.md): how the plugin lifecycle works and how to write
   custom plugins.
 - [Built-In Plugins](guides/built-in-plugins.md): auth, retry, timeout,
   rate-limit, cache, and logger plugins.
-- [Error Handling](guides/error-handling.md): `ApiError`, `RateLimitError`,
-  `TimeoutError`, and `GraphQLRequestError`.
+- [Error Handling](guides/error-handling.md): error classes and guards.
 - [Testing](guides/testing.md): custom transports and deterministic test
   clients.
 

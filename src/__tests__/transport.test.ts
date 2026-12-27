@@ -1,22 +1,17 @@
 import { describe, expect, it } from "bun:test";
 import type { RequestContext } from "../context/RequestContext";
-import { TimeoutError } from "../errors/TimeoutError";
 import {
 	createFetchTransport,
 	fetchTransport,
 } from "../transport/fetchTransport";
+import { requestContext } from "./support";
 
-function makeCtx(overrides: Partial<RequestContext> = {}): RequestContext {
-	return {
-		url: "https://api.test/v1",
+const makeCtx = (overrides: Partial<RequestContext> = {}) =>
+	requestContext({
 		method: "POST",
 		headers: { "content-type": "application/json" },
-		meta: {},
-		retryCount: 0,
-		attempt: 0,
 		...overrides,
-	};
-}
+	});
 
 describe("fetchTransport", () => {
 	it("sends string bodies without JSON stringifying them", async () => {
@@ -138,18 +133,28 @@ describe("fetchTransport", () => {
 		});
 	});
 
-	it("throws TimeoutError when its own timeout aborts the request", async () => {
-		const transport = createFetchTransport(
-			() =>
-				new Promise<Response>((_resolve, reject) => {
-					const error = new Error("aborted");
-					error.name = "AbortError";
-					setTimeout(() => reject(error), 10);
-				}),
-		);
+	it("passes the context signal to fetch", async () => {
+		let captured: RequestInit | undefined;
+		const transport = createFetchTransport(async (_url, init) => {
+			captured = init;
+			return new Response("{}");
+		});
+		const { signal } = new AbortController();
 
-		await expect(
-			transport.execute(makeCtx({ timeoutMs: 1 })),
-		).rejects.toBeInstanceOf(TimeoutError);
+		await transport.execute(makeCtx({ signal }));
+
+		expect(captured?.signal).toBe(signal);
+	});
+
+	it("marks streamed uploads as half duplex, which Node requires", async () => {
+		let captured: (RequestInit & { duplex?: string }) | undefined;
+		const transport = createFetchTransport(async (_url, init) => {
+			captured = init;
+			return new Response("{}");
+		});
+
+		await transport.execute(makeCtx({ body: new ReadableStream() }));
+
+		expect(captured?.duplex).toBe("half");
 	});
 });

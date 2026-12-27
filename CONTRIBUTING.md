@@ -25,7 +25,9 @@ bun run verify
 - `bun run typecheck`
 - `bun test`
 - `bun run build`
-- `bun run pack:dry-run`
+- `bun run lint:package`
+- `bun run size`
+- `bun run check:runtime`
 - `bun run smoke:package`
 
 ## Development guidelines

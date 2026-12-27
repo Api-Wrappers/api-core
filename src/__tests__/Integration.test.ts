@@ -110,11 +110,11 @@ describe("cache invalidation", () => {
 			},
 		});
 
-		await client.get("/item"); // miss → stores
+		const first = await client.requestWithResponse("/item"); // miss → stores
 		await client.get("/item"); // hit
 		expect(calls).toBe(1);
 
-		await cache.invalidate("GET:https://api.test/item");
+		await cache.invalidate(first.meta["cache.key"] as string);
 
 		await client.get("/item"); // miss again after invalidation
 		expect(calls).toBe(2);
