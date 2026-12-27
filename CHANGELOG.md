@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.0.0
+
+### Major Changes
+
+- 99c5d27: Safer requests, a clearer plugin system, and fixes for credential leaks, hanging timeouts, repeated writes, and shared cache entries. See `docs/guides/migrating-to-v2.md` for every breaking change.
+
 ## 1.1.1
 
 ### Patch Changes
