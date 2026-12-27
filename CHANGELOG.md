@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.0.1
+
+### Patch Changes
+
+- 233f05a: Shorter README, a guide to building a client, runnable examples, and an `llms.txt` for AI coding tools. No code changes.
+
 ## 2.0.0
 
 ### Major Changes
