@@ -1,6 +1,6 @@
 {
 	"name": "@api-wrappers/api-core",
-	"version": "2.0.0",
+	"version": "2.0.1",
 	"description": "HTTP runtime for building typed API clients in TypeScript, with plugins, retries, timeouts, caching, rate limiting, and GraphQL.",
 	"repository": {
 		"type": "git",
