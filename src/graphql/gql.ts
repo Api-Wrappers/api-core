@@ -1,3 +1,5 @@
+import { parseDefinitions } from "./parseDefinitions";
+
 /**
  * Lightweight GraphQL template tag.
  *
@@ -24,78 +26,23 @@ export function gql(
  */
 export function dedupeGraphQLFragmentDefinitions(source: string): string {
 	const seen = new Map<string, string>();
-	const fragmentPattern =
-		/\bfragment\s+([_A-Za-z][_0-9A-Za-z]*)\s+on\s+[_A-Za-z][_0-9A-Za-z]*/g;
-
 	let result = "";
 	let cursor = 0;
-	let match = fragmentPattern.exec(source);
 
-	while (match) {
-		const name = match[1];
-		if (!name) {
-			match = fragmentPattern.exec(source);
-			continue;
-		}
+	for (const definition of parseDefinitions(source)) {
+		const { kind, name, start, end, normalized } = definition;
+		if (kind !== "fragment" || name === undefined) continue;
 
-		const bodyStart = source.indexOf("{", fragmentPattern.lastIndex);
-		if (bodyStart === -1) {
-			match = fragmentPattern.exec(source);
-			continue;
-		}
-
-		const bodyEnd = findMatchingBrace(source, bodyStart);
-		if (bodyEnd === -1) {
-			match = fragmentPattern.exec(source);
-			continue;
-		}
-
-		const fragmentStart = match.index;
-		const fragmentBodyEnd = bodyEnd + 1;
-		const fragmentEnd = consumeTrailingWhitespace(source, fragmentBodyEnd);
-		const normalizedDefinition = normalizeDefinition(
-			source.slice(fragmentStart, fragmentBodyEnd),
-		);
-		const previousDefinition = seen.get(name);
-
-		if (previousDefinition === undefined) {
-			seen.set(name, normalizedDefinition);
-			result += source.slice(cursor, fragmentEnd);
-		} else if (previousDefinition === normalizedDefinition) {
-			result += source.slice(cursor, fragmentStart);
+		const previous = seen.get(name);
+		if (previous === undefined) {
+			seen.set(name, normalized);
+		} else if (previous === normalized) {
+			result += source.slice(cursor, start);
+			cursor = end + (/^\s*/.exec(source.slice(end))?.[0].length ?? 0);
 		} else {
 			throw new Error(`Conflicting GraphQL fragment definition: ${name}`);
 		}
-
-		cursor = fragmentEnd;
-		fragmentPattern.lastIndex = fragmentEnd;
-		match = fragmentPattern.exec(source);
 	}
 
 	return result + source.slice(cursor);
-}
-
-function normalizeDefinition(source: string): string {
-	return source.replace(/\s+/g, " ").trim();
-}
-
-function findMatchingBrace(source: string, openBraceIndex: number): number {
-	let depth = 0;
-
-	for (let index = openBraceIndex; index < source.length; index++) {
-		const char = source[index];
-		if (char === "{") depth++;
-		if (char === "}") depth--;
-		if (depth === 0) return index;
-	}
-
-	return -1;
-}
-
-function consumeTrailingWhitespace(source: string, index: number): number {
-	let next = index;
-	while (next < source.length && /\s/.test(source[next] ?? "")) {
-		next++;
-	}
-	return next;
 }

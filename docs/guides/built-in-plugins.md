@@ -1,14 +1,15 @@
 # Built-In Plugins
 
-The package includes plugins for the behavior most wrappers need by default.
+Plugins can be listed in any order. Each belongs to a
+[phase](plugins.md#phases), which decides when it runs.
 
 ## Auth
 
-Adds an auth header before each request.
+Adds an auth header before each attempt.
 
 ```ts
 createAuthPlugin("static-token");
-createAuthPlugin(() => authManager.getAccessToken());
+createAuthPlugin(() => tokens.getAccessToken());
 createAuthPlugin({
 	getToken: () => apiKey,
 	headerName: "x-api-key",
@@ -16,110 +17,165 @@ createAuthPlugin({
 });
 ```
 
-Default output:
+The default header is `authorization: Bearer <token>`.
 
-```txt
-authorization: Bearer <token>
-```
-
-## Retry
-
-Overrides retry settings per request by writing retry metadata into the request
-context.
+To recover from a revoked token, drop it in `onUnauthorized`:
 
 ```ts
-createRetryPlugin({
-	maxAttempts: 3,
-	delayMs: 300,
-	jitter: true,
-	retriableStatusCodes: [429, 500, 502, 503, 504],
+createAuthPlugin({
+	getToken: () => tokens.getAccessToken(),
+	onUnauthorized: () => tokens.clear(),
 });
 ```
 
-`429` responses respect `retry-after`. Numeric header values are treated as
-seconds, and HTTP-date values are supported.
+After a 401 the request is sent once more with a new token. Requests that fail
+together share one `onUnauthorized` call. This also applies to POST, because a
+401 means nothing was done.
+
+## Retry
+
+See [Retries](conditional-retries.md).
 
 ## Timeout
-
-Sets `timeoutMs` on each request context.
 
 ```ts
 createTimeoutPlugin({ timeoutMs: 30_000 });
 ```
 
-Timeouts are enforced by the default fetch transport and throw `TimeoutError`.
+Prefer `ClientConfig.timeoutMs` for a fixed value. A `timeoutMs` passed with a
+request wins over both.
 
 ## Rate Limit
 
-Controls request start timing before transport execution.
+Use this when you know the limits in advance:
 
 ```ts
-createRateLimitPlugin({
-	maxConcurrent: 4,
-	minTimeMs: 250,
+createRateLimitPlugin({ maxConcurrent: 4, minTimeMs: 250 });
+createRateLimitPlugin({ maxRequestsPerInterval: 30, intervalMs: 60_000 });
+```
+
+## Header Rate Limit
+
+Use this when the API reports its limits in response headers. Each request takes
+one from the reported budget, and waits for the reset when none is left.
+
+```ts
+createHeaderRateLimitPlugin({
+	remainingHeader: "x-ratelimit-remaining",
+	resetHeader: "x-ratelimit-reset",
+	resetFormat: "unix-seconds",
+	initialLimit: 30,
+	windowMs: 60_000,
 });
 ```
 
-```ts
-createRateLimitPlugin({
-	maxRequestsPerInterval: 30,
-	intervalMs: 60_000,
-});
-```
+- `initialLimit` holds back the first burst, before any response has arrived.
+- `windowMs` is for APIs that do not send a reset header.
+- A wait longer than `maxWaitMs` (60 seconds) throws `RateLimitError`.
 
-Slots are released on successful responses, HTTP errors, transport errors, and
-plugin errors.
+## Sharing A Limiter
+
+Limits usually belong to an account or IP address, not to one client. Register
+the same instance on every client that shares the limit:
+
+```ts
+const limiter = createRateLimitPlugin({ maxRequestsPerInterval: 4, intervalMs: 1_000 });
+
+const clientFor = (token: string) =>
+	createClient({ baseUrl, plugins: [limiter, createAuthPlugin(token)] });
+```
 
 ## Cache
 
-Caches successful responses for configured methods.
+Stores successful responses, and lets identical requests made at the same time
+share one network call.
 
 ```ts
-import { createCachePlugin, MemoryStore } from "@api-wrappers/api-core";
-
 const cache = createCachePlugin({
-	store: new MemoryStore(),
 	ttlMs: 60_000,
-	methods: ["GET"],
-});
-
-const client = createClient({
-	baseUrl: "https://api.example.com",
-	plugins: [cache],
+	staleWhileRevalidateMs: 300_000,
 });
 ```
 
-Invalidate a specific key:
+After `ttlMs`, an entry is still served for `staleWhileRevalidateMs` while a new
+one is fetched in the background.
+
+Per request:
 
 ```ts
-await cache.invalidate("GET:https://api.example.com/users/1");
+await client.get("/users/1", { cache: false });
+await client.get("/users/1", { cache: { reload: true } });
+await client.get("/users/1", { cache: { ttlMs: 5_000 } });
 ```
 
-Invalidate by tag:
+### Several users
+
+The default key covers the URL, body, and every request header, so requests with
+different credentials never share an entry. List headers that do not affect the
+response in `ignoreHeaders`, or they will cause needless misses.
+
+An explicit `cacheKey` is used exactly as given. Include the user for private
+data:
 
 ```ts
-await client.get("/users/1", { tags: ["user"] });
-await client.get("/users/2", { tags: ["user"] });
+await client.get("/me", { cacheKey: `me:${userId}` });
+```
+
+### Invalidation
+
+```ts
+await client.get("/users/1", { tags: ["user"], cacheKey: "user:1" });
+await cache.invalidate("user:1");
 await cache.invalidateByTag("user");
 ```
 
-## Logger
+For generated keys, `requestWithResponse` returns the key as
+`meta["cache.key"]`.
 
-Logs request starts, responses, and errors. Request bodies are omitted by
-default so tokens, secrets, search payloads, and user data do not reach logs
-accidentally.
+### What is not cached
+
+Failed responses, GraphQL responses with errors, `cache-control: no-store`,
+streamed responses, and requests whose body is a form with files, a blob, or a
+stream.
+
+### Other stores
+
+The default `MemoryStore` keeps 1,000 entries and drops the least recently used.
+Implement `CacheStore` for a shared store. Entries are JSON-safe unless you
+cache binary responses:
 
 ```ts
-createLoggerPlugin({
-	logRequest: true,
-	logResponse: true,
-	logError: true,
-	logBody: false,
-	logger: console,
-});
+const redisStore: CacheStore = {
+	async get(key) {
+		const value = await redis.get(key);
+		return value === null ? null : (JSON.parse(value) as CacheEntry);
+	},
+	async set(key, entry, ttlMs) {
+		const value = JSON.stringify(entry);
+		await (ttlMs === undefined
+			? redis.set(key, value)
+			: redis.set(key, value, "PX", ttlMs));
+	},
+	async delete(key) {
+		await redis.del(key);
+	},
+	async clear() {
+		await redis.flushdb();
+	},
+};
 ```
 
-Opt in to body logging only when the output is safe, and redact before logging:
+Add `deleteByTag` to support `invalidateByTag`. When a store throws during a
+request, the error is logged and the network is used.
+
+## Logger
+
+```ts
+createLoggerPlugin({ logRequest: true, logResponse: true, logError: true });
+```
+
+Uses the client's logger unless you pass one. Query strings are left out,
+because they often hold API keys. Bodies are left out unless you ask for them:
 
 ```ts
 createLoggerPlugin({
@@ -127,5 +183,3 @@ createLoggerPlugin({
 	redactBody: () => ({ token: "[redacted]" }),
 });
 ```
-
-Pass a structured logger or no-op logger to control output.

@@ -1,18 +1,15 @@
 import type { BaseHttpClient } from "../client/BaseHttpClient";
 import type { HeaderInput } from "../types/common";
+import type { GraphQLTransportOptions } from "./types";
 
 /** Request shape used by generated GraphQL SDKs that accept a custom requester. */
 export interface GraphQLRequesterOptions<
 	TVariables extends object = Record<string, never>,
-> {
+> extends Omit<GraphQLTransportOptions, "headers"> {
 	document: string;
 	variables?: TVariables;
 	requestHeaders?: HeaderInput;
-	signal?: AbortSignal;
 	operationName?: string;
-	timeoutMs?: number;
-	cacheKey?: string;
-	tags?: string[];
 }
 
 /** Minimal requester contract compatible with generated GraphQL SDK clients. */
@@ -45,23 +42,13 @@ export function createGraphQLRequester(
 			TVariables extends object = Record<string, never>,
 		>({
 			document,
-			variables,
 			requestHeaders,
-			signal,
-			operationName,
-			timeoutMs,
-			cacheKey,
-			tags,
+			...rest
 		}: GraphQLRequesterOptions<TVariables>): Promise<TData> {
 			return client.graphql<TData, TVariables>(path, {
+				...rest,
 				query: options.transformDocument?.(document) ?? document,
-				variables,
 				headers: requestHeaders,
-				signal,
-				operationName,
-				timeoutMs,
-				cacheKey,
-				tags,
 			});
 		},
 	};

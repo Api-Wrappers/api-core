@@ -2,43 +2,62 @@ import type { RequestContext } from "../../context/RequestContext";
 import type { ApiPlugin } from "../../plugin/types";
 import type { HttpMethod, MaybePromise } from "../../types/common";
 
+/** A stored response. JSON-safe when the body is, so it can live in Redis. */
+export interface CacheEntry {
+	body: unknown;
+	status: number;
+	headers: [string, string][];
+	/** Epoch ms after which the entry is stale, or `null` for never. */
+	freshUntil: number | null;
+	tags: string[];
+}
+
 export interface CacheStore {
-	get(key: string): MaybePromise<unknown | undefined>;
-	set(key: string, value: unknown, ttlMs?: number): MaybePromise<void>;
+	/** Returns the entry, or `null`/`undefined` for a miss. */
+	get(key: string): MaybePromise<CacheEntry | null | undefined>;
+	/**
+	 * Stores an entry for at most `ttlMs`, or without a limit when it is unset.
+	 * Values must be copied: callers may change the objects they receive.
+	 */
+	set(key: string, entry: CacheEntry, ttlMs?: number): MaybePromise<void>;
 	delete(key: string): MaybePromise<void>;
+	/** Needed only for {@link CachePlugin.invalidateByTag}. */
+	deleteByTag?(tag: string): MaybePromise<void>;
 	clear(): MaybePromise<void>;
 }
 
 export interface CachePluginOptions {
+	/** Defaults to a {@link MemoryStore}. */
 	store?: CacheStore;
+	/** How long an entry is fresh. Without it entries never expire. */
 	ttlMs?: number;
-	/** HTTP methods to cache. Defaults to `["GET"]`; matching is case-insensitive. */
+	/**
+	 * How long after `ttlMs` an entry may still be served while a new response is
+	 * fetched in the background. Defaults to `0`.
+	 */
+	staleWhileRevalidateMs?: number;
+	/** HTTP methods to cache. Defaults to `["GET"]`. */
 	methods?: (HttpMethod | Lowercase<HttpMethod>)[];
 	/**
-	 * Derives the cache key for a request. Defaults to
-	 * `METHOD:url?query`, with a body hash appended when a body is present.
-	 * The default key ignores headers — provide a custom `generateKey` or an
-	 * explicit `cacheKey` when responses vary by auth, tenant, or locale.
+	 * Headers that do not change the response. Every other request header is part
+	 * of the default key, so users never share entries. Tracing and request ID
+	 * headers are always ignored.
 	 */
-	generateKey?: (ctx: RequestContext) => string;
+	ignoreHeaders?: string[];
+	/**
+	 * Replaces the default key, which covers the method, URL, query, headers,
+	 * body and response type. Return `undefined` to leave a request uncached. A
+	 * custom key must separate users itself.
+	 */
+	generateKey?: (ctx: RequestContext) => MaybePromise<string | undefined>;
 }
 
-/**
- * The object returned by {@link createCachePlugin}. Extends {@link ApiPlugin}
- * with first-class cache invalidation methods.
- */
 export interface CachePlugin extends ApiPlugin {
 	/**
-	 * Removes a single entry from the cache by its exact key.
-	 * The key is either the auto-generated `"METHOD:url?query"` string (plus
-	 * a body hash when the request had a body) or the explicit `cacheKey`
-	 * passed in `RequestOptions`.
+	 * Removes one entry. The key is the request's `cacheKey`, or the generated
+	 * one reported as `meta["cache.key"]` by `requestWithResponse`.
 	 */
 	invalidate(key: string): Promise<void>;
-	/**
-	 * Removes all cache entries that were stored with the given tag.
-	 * Tags are attached to requests via `RequestOptions.tags`. Only entries
-	 * cached after this plugin was registered will have tag associations.
-	 */
+	/** Removes all entries whose request had the given tag. */
 	invalidateByTag(tag: string): Promise<void>;
 }

@@ -1,14 +1,10 @@
+import type { RetryOverrides } from "../../client/types";
 import type { RequestContext } from "../../context/RequestContext";
 
-export interface RetryPluginOptions {
-	maxAttempts?: number;
-	delayMs?: number;
-	jitter?: boolean;
-	retriableStatusCodes?: number[];
+export interface RetryPluginOptions extends RetryOverrides {
 	/**
-	 * Applies this retry override only when the predicate returns true.
-	 * Useful for classifying safe reads and unsafe mutations through request
-	 * tags without changing the client's global retry policy.
+	 * Applies these settings only when the predicate returns true, for example to
+	 * requests with a certain tag.
 	 */
 	when?: (ctx: RequestContext) => boolean;
 }

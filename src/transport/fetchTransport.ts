@@ -1,5 +1,4 @@
 import type { RequestContext } from "../context/RequestContext";
-import { TimeoutError } from "../errors/TimeoutError";
 import { buildUrl } from "../utils/buildUrl";
 import { isJsonContentType } from "../utils/isJsonContentType";
 import { isPlainObject } from "../utils/isPlainObject";
@@ -26,9 +25,10 @@ export function createFetchTransport(
 	return {
 		async execute(ctx: RequestContext): Promise<Response> {
 			const url = buildUrl(ctx.url, ctx.query);
-			const init: RequestInit = {
+			const init: RequestInit & { duplex?: "half" } = {
 				method: ctx.method,
 				headers: ctx.headers,
+				signal: ctx.signal,
 			};
 
 			const hasBody =
@@ -36,6 +36,8 @@ export function createFetchTransport(
 
 			if (hasBody) {
 				init.body = serializeRequestBody(ctx.body, ctx.headers);
+				// Node's fetch refuses a stream body without this.
+				if (ctx.body instanceof ReadableStream) init.duplex = "half";
 
 				// Multipart and binary bodies must not advertise a JSON content
 				// type. Strip a defaulted one so `fetch` can supply the correct
@@ -50,44 +52,6 @@ export function createFetchTransport(
 				}
 			}
 
-			if (ctx.timeoutMs !== undefined || ctx.signal) {
-				const controller = new AbortController();
-				let timedOut = false;
-				const abortFromParent = () => controller.abort(ctx.signal?.reason);
-				const timer =
-					ctx.timeoutMs !== undefined
-						? setTimeout(() => {
-								timedOut = true;
-								controller.abort();
-							}, ctx.timeoutMs)
-						: undefined;
-
-				if (ctx.signal) {
-					if (ctx.signal.aborted) {
-						controller.abort(ctx.signal.reason);
-					} else {
-						ctx.signal.addEventListener("abort", abortFromParent, {
-							once: true,
-						});
-					}
-				}
-
-				try {
-					return await fetchFn(url, { ...init, signal: controller.signal });
-				} catch (err) {
-					if (timedOut && err instanceof Error && err.name === "AbortError") {
-						throw new TimeoutError(
-							`Request timed out after ${ctx.timeoutMs}ms`,
-							err,
-						);
-					}
-					throw err;
-				} finally {
-					if (timer) clearTimeout(timer);
-					ctx.signal?.removeEventListener("abort", abortFromParent);
-				}
-			}
-
 			return fetchFn(url, init);
 		},
 	};
@@ -96,11 +60,8 @@ export function createFetchTransport(
 /**
  * Default {@link Transport} backed by the global `fetch` API.
  *
- * Behaviour:
- * - Builds the final URL from `ctx.url` + `ctx.query` via {@link buildUrl}.
- * - Serialises `ctx.body` to JSON for non-GET/HEAD requests.
- * - Wires an `AbortController` when `ctx.timeoutMs` is set; throws
- *   {@link TimeoutError} on abort.
+ * Serialises the query and body, then calls `fetch` with `ctx.signal`. The
+ * client owns timeouts and aborts that signal when one runs out.
  *
  * Replace this with a custom {@link Transport} in tests, or provide a custom
  * `fetch` function via {@link ClientConfig.fetch}.
@@ -138,16 +99,10 @@ function isBodyInit(body: unknown): body is BodyInit {
 export function bodyHasOwnContentType(body: unknown): boolean {
 	if (body instanceof ArrayBuffer) return true;
 	if (ArrayBuffer.isView(body)) return true;
-	if (typeof Blob !== "undefined" && body instanceof Blob) return true;
-	if (typeof FormData !== "undefined" && body instanceof FormData) return true;
-	if (
-		typeof URLSearchParams !== "undefined" &&
-		body instanceof URLSearchParams
-	) {
-		return true;
-	}
-	if (typeof ReadableStream !== "undefined" && body instanceof ReadableStream) {
-		return true;
-	}
-	return false;
+	return (
+		body instanceof Blob ||
+		body instanceof FormData ||
+		body instanceof URLSearchParams ||
+		body instanceof ReadableStream
+	);
 }

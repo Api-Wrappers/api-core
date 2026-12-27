@@ -18,6 +18,7 @@ describe("createLoggerPlugin", () => {
 				createLoggerPlugin({
 					logger: {
 						info: (_message, data) => records.push(data),
+						warn: () => {},
 						error: () => {},
 					},
 				}),
@@ -42,6 +43,7 @@ describe("createLoggerPlugin", () => {
 					redactBody: () => ({ refreshToken: "[redacted]" }),
 					logger: {
 						info: (_message, data) => records.push(data),
+						warn: () => {},
 						error: () => {},
 					},
 				}),
@@ -67,6 +69,7 @@ describe("createLoggerPlugin", () => {
 				createLoggerPlugin({
 					logger: {
 						info: () => {},
+						warn: () => {},
 						error: (_message, data) => errors.push(data),
 					},
 				}),

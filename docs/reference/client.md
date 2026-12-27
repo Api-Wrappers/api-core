@@ -33,10 +33,10 @@ class MyApiClient extends BaseHttpClient {
 | `put<T>(path, body, options)` | PUT request. |
 | `patch<T>(path, body, options)` | PATCH request. |
 | `delete<T>(path, options)` | DELETE request. |
-| `head<T>(path, options)` | HEAD request. |
+| `head(path, options)` | HEAD request. Returns the response `Headers`. |
 | `options<T>(path, options)` | OPTIONS request. |
 | `graphql<TData, TVariables>(path, options)` | GraphQL POST request returning `data`. |
-| `notifyError(error, ctx)` | Report a post-pipeline error (e.g. a GraphQL application error) to every plugin's `onError` hook. |
+| `use(plugin)` | Add a plugin. It is set up before the next request. |
 | `init()` | Initialize plugins. Called lazily before the first request. |
 | `dispose()` | Run plugin cleanup hooks. |
 
@@ -65,16 +65,16 @@ const result = await client.requestWithResponse<MoviePage>("/movie/popular");
 result.data; // Parsed response body
 result.response.status; // Raw status code
 result.response.headers.get("x-ratelimit-remaining"); // Header access
-result.request.url; // Final URL after query merge
+result.request.url; // Resolved URL, without the query
 result.meta["cache.served"]; // Plugin-provided metadata
 ```
 
 ## Cancellation
 
-Pass `signal` on any request option to cancel work. Built-in transport and
-timeout handling observe the signal, and queued requests inside
-`createRateLimitPlugin` are removed before acquisition when the signal aborts.
-Already-aborted signals reject before reaching the transport.
+Pass `signal` to cancel a request at any stage: waiting for a rate limiter or a
+shared cache request, connecting, reading the body, or waiting to retry. The
+promise rejects with the signal's reason. A signal that has already aborted
+never reaches the transport.
 
 ## `ApiResponse<T>`
 

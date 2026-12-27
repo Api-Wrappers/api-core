@@ -28,12 +28,22 @@
 		},
 		"./graphql": {
 			"import": {
-				"types": "./dist/index.d.mts",
-				"default": "./dist/index.mjs"
+				"types": "./dist/graphql.d.mts",
+				"default": "./dist/graphql.mjs"
 			},
 			"require": {
-				"types": "./dist/index.d.cts",
-				"default": "./dist/index.cjs"
+				"types": "./dist/graphql.d.cts",
+				"default": "./dist/graphql.cjs"
+			}
+		},
+		"./testing": {
+			"import": {
+				"types": "./dist/testing.d.mts",
+				"default": "./dist/testing.mjs"
+			},
+			"require": {
+				"types": "./dist/testing.d.cts",
+				"default": "./dist/testing.cjs"
 			}
 		},
 		"./package.json": "./package.json"
@@ -76,26 +86,28 @@
 		"check:ci": "biome check .",
 		"pack:dry-run": "bun pm pack --dry-run",
 		"smoke:package": "bun ./scripts/smoke-package.ts",
-		"verify": "bun run check:ci && bun run typecheck && bun test && bun run build && bun run pack:dry-run && bun run smoke:package",
+		"lint:package": "publint --strict && attw --pack . --profile node16",
+		"size": "bun ./scripts/check-size.ts",
+		"check:runtime": "node ./scripts/check-runtime.mjs",
+		"verify": "bun run check:ci && bun run typecheck && bun test && bun run build && bun run lint:package && bun run size && bun run check:runtime && bun run smoke:package",
 		"prepack": "bun run build",
 		"changeset": "changeset",
 		"version-packages": "changeset version",
 		"release": "changeset publish"
 	},
 	"engines": {
-		"node": ">=18"
+		"node": ">=22"
 	},
 	"publishConfig": {
 		"access": "public"
 	},
 	"devDependencies": {
-		"@changesets/cli": "^2.31.0",
+		"@arethetypeswrong/cli": "^0.18.6",
 		"@biomejs/biome": "2.4.9",
+		"@changesets/cli": "^2.31.0",
 		"@types/bun": "1.3.11",
+		"publint": "^0.3.25",
 		"tsdown": "0.21.7",
 		"typescript": "^5.9.3"
-	},
-	"peerDependencies": {
-		"typescript": "^5 || ^6"
 	}
 }

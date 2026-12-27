@@ -1,3 +1,5 @@
+import { brandError } from "./brand";
+
 export class TimeoutError extends Error {
 	override readonly cause: unknown;
 
@@ -5,5 +7,6 @@ export class TimeoutError extends Error {
 		super(message);
 		this.name = "TimeoutError";
 		this.cause = cause;
+		brandError(this, "TimeoutError");
 	}
 }

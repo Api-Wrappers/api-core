@@ -1,8 +1,12 @@
 import { defineConfig } from "tsdown";
 
 export default defineConfig({
-	// Single public entry — everything flows through src/index.ts
-	entry: ["src/index.ts"],
+	// One file per package.json export. Shared code lands in common chunks.
+	entry: {
+		index: "src/index.ts",
+		graphql: "src/graphql/index.ts",
+		testing: "src/testing/index.ts",
+	},
 
 	// Ship both ESM (for bundlers / modern Node / Bun) and CJS (for older
 	// Node consumers that still require() packages).
@@ -22,7 +26,6 @@ export default defineConfig({
 	// wrappers that only use a subset of plugins.
 	treeshake: true,
 
-	// Targets modern runtimes that have native fetch, Request, Response,
-	// and structuredClone. Adjust down if older Node support is needed.
-	target: "es2020",
+	// Every supported runtime (Node 22+, Bun, current browsers) handles this.
+	target: "es2022",
 });

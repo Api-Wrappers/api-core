@@ -70,19 +70,26 @@ GraphQL responses with an `errors` array throw `GraphQLRequestError`, even when
 the response also contains partial data.
 
 ```ts
-import { GraphQLRequestError } from "@api-wrappers/api-core";
+import { isGraphQLRequestError } from "@api-wrappers/api-core";
 
 try {
 	await client.graphql("/graphql", { query });
 } catch (error) {
-	if (error instanceof GraphQLRequestError) {
+	if (isGraphQLRequestError(error)) {
 		console.log(error.graphqlErrors);
 		console.log(error.partialData);
 	}
 }
 ```
 
-HTTP-level failures still throw `ApiError`, `RateLimitError`, or `TimeoutError`.
+This applies whatever the HTTP status is, and `error.status` holds that status.
+A 429 stays a `RateLimitError`. Other failures throw `ApiError` or
+`TimeoutError`.
+
+## Retries
+
+Queries follow the client's retry policy. Mutations are sent once unless you
+pass `idempotent: true`.
 
 ## Response Metadata
 
@@ -107,7 +114,9 @@ result.extensions;
 ## Caching GraphQL Requests
 
 GraphQL requests are POST requests, so the cache plugin does not cache them by
-default. Use an explicit `cacheKey` when the operation is safe to cache.
+default. An explicit `cacheKey` opts an operation in. The key is used exactly as
+given, so include the user when the data is private. Responses with errors are
+never cached.
 
 ```ts
 await client.graphql<GetMediaQuery, GetMediaVariables>("/", {

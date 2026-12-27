@@ -35,7 +35,7 @@ describe("request cancellation: aborts are not retried", () => {
 		await expect(
 			client.get("/a", { signal: controller.signal }),
 		).rejects.toThrow("user-cancelled");
-		expect(calls).toBe(1);
+		expect(calls).toBe(0);
 	});
 
 	it("aborts the backoff wait instead of retrying", async () => {

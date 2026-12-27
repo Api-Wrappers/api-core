@@ -28,9 +28,11 @@ try {
 		[
 			'import { createClient, createLoggerPlugin } from "@api-wrappers/api-core";',
 			'import { gql } from "@api-wrappers/api-core/graphql";',
+			'import { createMockTransport } from "@api-wrappers/api-core/testing";',
 			'const client = createClient({ baseUrl: "https://api.test", plugins: [createLoggerPlugin({ logRequest: false, logResponse: false, logError: false })] });',
 			'if (!client || typeof client.get !== "function") throw new Error("missing ESM client");',
 			'if (typeof gql !== "function") throw new Error("missing ESM GraphQL subpath");',
+			'if (typeof createMockTransport !== "function") throw new Error("missing ESM testing subpath");',
 		].join("\n"),
 	);
 	await $`node esm.mjs`.cwd(consumerDir).quiet();
@@ -40,9 +42,11 @@ try {
 		[
 			'const { createClient, createLoggerPlugin } = require("@api-wrappers/api-core");',
 			'const { gql } = require("@api-wrappers/api-core/graphql");',
+			'const { createMockTransport } = require("@api-wrappers/api-core/testing");',
 			'const client = createClient({ baseUrl: "https://api.test", plugins: [createLoggerPlugin({ logRequest: false, logResponse: false, logError: false })] });',
 			'if (!client || typeof client.get !== "function") throw new Error("missing CJS client");',
 			'if (typeof gql !== "function") throw new Error("missing CJS GraphQL subpath");',
+			'if (typeof createMockTransport !== "function") throw new Error("missing CJS testing subpath");',
 		].join("\n"),
 	);
 	await $`node cjs.cjs`.cwd(consumerDir).quiet();

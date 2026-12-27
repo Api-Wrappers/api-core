@@ -1,7 +1,4 @@
-import type { RequestContext } from "../../context/RequestContext";
-import { createPassThroughError } from "../../plugin/passThroughError";
 import type { ApiPlugin } from "../../plugin/types";
-import { BUILT_IN_META_KEYS, readRateLimitRelease } from "../meta";
 import type { RateLimitPluginOptions } from "./types";
 
 interface QueueItem {
@@ -13,7 +10,8 @@ interface QueueItem {
 
 /**
  * Throttles request starts before they reach the transport. Supports
- * concurrency, minimum spacing, and fixed-window request budgets.
+ * concurrency, minimum spacing, and fixed-window request budgets. Register one
+ * instance on several clients to share its budget between them.
  */
 export function createRateLimitPlugin(
 	options: RateLimitPluginOptions = {},
@@ -70,7 +68,7 @@ export function createRateLimitPlugin(
 			cleanupQueueItem(item);
 
 			if (item.signal?.aborted) {
-				item.reject(createPassThroughError(getAbortReason(item.signal)));
+				item.reject(item.signal.reason);
 				continue;
 			}
 
@@ -91,7 +89,7 @@ export function createRateLimitPlugin(
 	const acquire = (signal?: AbortSignal) =>
 		new Promise<() => void>((resolve, reject) => {
 			if (signal?.aborted) {
-				reject(createPassThroughError(getAbortReason(signal)));
+				reject(signal.reason);
 				return;
 			}
 
@@ -106,13 +104,7 @@ export function createRateLimitPlugin(
 					clearTimeout(timer);
 					timer = undefined;
 				}
-				reject(
-					createPassThroughError(
-						item.signal
-							? getAbortReason(item.signal)
-							: new Error("The operation was aborted."),
-					),
-				);
+				reject(signal?.reason);
 			};
 
 			signal?.addEventListener("abort", item.onAbort, { once: true });
@@ -120,11 +112,10 @@ export function createRateLimitPlugin(
 			processQueue();
 		});
 
-	const release = (ctx: RequestContext) => {
-		const releaseFn = readRateLimitRelease(ctx.meta);
-		if (!releaseFn) return;
-		delete ctx.meta[BUILT_IN_META_KEYS.rateLimitRelease];
-		releaseFn();
+	const releases = new WeakMap<object, () => void>();
+	const release = (scope: object) => {
+		releases.get(scope)?.();
+		releases.delete(scope);
 	};
 
 	const cleanupQueueItem = (item: QueueItem) => {
@@ -154,31 +145,22 @@ export function createRateLimitPlugin(
 
 	return {
 		name: "rate-limit",
-		priority: 1,
+		phase: "limit",
 
 		async beforeRequest(ctx) {
-			const releaseFn = await acquire(ctx.signal);
-			return {
-				...ctx,
-				meta: { ...ctx.meta, [BUILT_IN_META_KEYS.rateLimitRelease]: releaseFn },
-			};
+			releases.set(ctx.scope, await acquire(ctx.signal));
 		},
 
 		afterResponse(ctx) {
-			release(ctx.request);
-			return ctx;
+			release(ctx.request.scope);
 		},
 
-		onError(_error, ctx) {
-			release(ctx);
+		onRetry(_event, ctx) {
+			release(ctx.scope);
+		},
+
+		onFinish(ctx) {
+			release(ctx.scope);
 		},
 	};
-}
-
-function getAbortReason(signal: AbortSignal): unknown {
-	if (signal.reason !== undefined) return signal.reason;
-	if (typeof DOMException !== "undefined") {
-		return new DOMException("The operation was aborted.", "AbortError");
-	}
-	return new Error("The operation was aborted.");
 }

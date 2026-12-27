@@ -1,114 +1,56 @@
 import type { RequestContext } from "../context/RequestContext";
 import type { ResponseContext } from "../context/ResponseContext";
-import { ApiError, responseErrorDetails } from "../errors/ApiError";
-import { RateLimitError } from "../errors/RateLimitError";
+import { createResponseError } from "../errors/createResponseError";
+import { ValidationError } from "../errors/ValidationError";
 import { executeGraphQL } from "../graphql/executeGraphQL";
 import type { GraphQLRequestOptions } from "../graphql/types";
-import { getPluginErrorContext, PluginManager } from "../plugin/PluginManager";
-import { readRetryMeta } from "../plugins/meta";
+import { PluginManager } from "../plugin/PluginManager";
+import type { ApiPlugin, PluginHost } from "../plugin/types";
 import {
 	bodyHasOwnContentType,
 	createFetchTransport,
-	fetchTransport,
 } from "../transport/fetchTransport";
 import type { Transport } from "../transport/types";
-import type { HeaderInput, HttpMethod, QueryParams } from "../types/common";
-import { isJsonContentType } from "../utils/isJsonContentType";
+import type { HttpMethod } from "../types/common";
+import type { LoggerInterface } from "../types/logger";
+import type { StandardSchema } from "../types/standardSchema";
+import { createAbortScope, raceAbort } from "../utils/abort";
+import { assertPositive } from "../utils/assertNumber";
 import { mergeHeaders } from "../utils/mergeHeaders";
-import { normalizeRetryMaxAttempts } from "../utils/normalizeRetryMaxAttempts";
 import { parseRetryAfterMs } from "../utils/parseRetryAfterMs";
-import { resolveUrl } from "../utils/resolveUrl";
+import { isAbsoluteUrl, resolveUrl } from "../utils/resolveUrl";
 import { sleep } from "../utils/sleep";
-import type { ClientConfig } from "./types";
+import { followSignal, readBody } from "./readBody";
+import {
+	assertRetryOptions,
+	backoffMs,
+	isReplayable,
+	isStreamBody,
+	type RetryPolicy,
+	resolveRetryPolicy,
+} from "./retryPolicy";
+import type {
+	ApiResponse,
+	ClientConfig,
+	RequestOptions,
+	SchemaOptions,
+} from "./types";
 
-/** Per-request options passed to {@link BaseHttpClient.request} and the convenience methods. */
-export type ResponseType = "auto" | "json" | "text" | "arrayBuffer" | "blob";
+const UNSAFE_METHODS: readonly HttpMethod[] = ["POST", "PATCH"];
 
-export interface RequestOptions {
-	/** HTTP method. Defaults to `"GET"`. */
-	method?: HttpMethod;
-	/**
-	 * Additional headers merged on top of `ClientConfig.defaultHeaders`.
-	 * These take precedence; `content-type: application/json` is applied as
-	 * the lowest-priority default for JSON-serialisable bodies (plain
-	 * objects and arrays). Multipart and binary bodies are left without a
-	 * default so the runtime can set the correct content type.
-	 */
-	headers?: HeaderInput;
-	/** Request body. Serialised to JSON by {@link fetchTransport}. Ignored for GET and HEAD. */
-	body?: unknown;
-	/**
-	 * Query string parameters appended to the URL. `undefined` values are
-	 * omitted. Numbers and booleans are coerced to strings. Array values are
-	 * emitted as repeated query parameters.
-	 */
-	query?: QueryParams;
-	/** Optional caller-provided abort signal. Composes with `timeoutMs`. */
-	signal?: AbortSignal;
-	/**
-	 * Per-request timeout override in milliseconds. Takes precedence over
-	 * `ClientConfig.timeoutMs`. Throws {@link TimeoutError} when exceeded.
-	 */
-	timeoutMs?: number;
-	/**
-	 * Explicit cache key used by {@link createCachePlugin}. When omitted the
-	 * plugin derives a key from the method, URL, and query string.
-	 */
-	cacheKey?: string;
-	/**
-	 * Arbitrary string tags attached to the request context. Plugins may use
-	 * these for cache invalidation, metrics grouping, or filtering.
-	 */
-	tags?: string[];
-	/**
-	 * Controls how the response body is parsed. Defaults to content-type based
-	 * parsing: JSON responses become objects, everything else becomes text.
-	 */
-	responseType?: ResponseType;
-	/**
-	 * Optional response parser for non-2xx bodies. Defaults to `"auto"` so APIs
-	 * that return binary success payloads can still surface text/JSON errors.
-	 */
-	errorResponseType?: ResponseType;
-}
-
-export interface ApiResponse<T = unknown> {
-	data: T;
-	response: Response;
-	request: RequestContext;
-	meta: Record<string, unknown>;
-}
-
-const DEFAULT_RETRIABLE_STATUS_CODES = [429, 500, 502, 503, 504];
-
-interface RetryPolicy {
-	maxAttempts: number;
-	baseDelay: number;
-	jitter: boolean;
-	retriableCodes: readonly number[];
-}
-
-class TransportExecutionError {
-	constructor(readonly cause: unknown) {}
-}
+type MethodOptions<T> = Omit<RequestOptions, "method"> & SchemaOptions<T>;
+type BodylessOptions<T> = Omit<RequestOptions, "method" | "body"> &
+	SchemaOptions<T>;
 
 /**
- * Core HTTP client. Manages the plugin lifecycle, retry loop, and transport
- * dispatch for all requests.
+ * HTTP client that owns the plugin lifecycle, timeouts, and retries. Plugins
+ * are set up on the first request; call {@link dispose} to release them.
  *
- * Plugins are initialised lazily on the first call to {@link request} (or any
- * convenience method). Call {@link dispose} when the client is no longer
- * needed so plugins can release timers, connections, or cache handles.
- *
- * Extend this class to add domain-specific methods while keeping the plugin
- * and transport infrastructure intact.
+ * Application code should use {@link createClient}. Extend this class to build
+ * a wrapper package:
  *
  * @example
  * ```ts
- * // Prefer createClient() in application code:
- * const client = createClient({ baseUrl: "https://api.example.com/v1" });
- *
- * // Or subclass for wrapper packages:
  * class MyApiClient extends BaseHttpClient {
  *   getUser(id: string) { return this.get<User>(`/users/${id}`); }
  * }
@@ -117,319 +59,287 @@ class TransportExecutionError {
 export class BaseHttpClient {
 	protected readonly config: ClientConfig;
 	protected readonly pluginManager: PluginManager;
-	private initialized = false;
-	private initPromise: Promise<void> | undefined;
+	private readonly logger: LoggerInterface;
+	private readonly transport: Transport;
+	private readonly allowedOrigins: ReadonlySet<string>;
+	private setupPromise: Promise<void> | undefined;
 
 	constructor(config: ClientConfig) {
+		assertConfig(config);
 		this.config = config;
-		this.pluginManager = new PluginManager(config.logger);
+		this.logger = config.logger ?? console;
+		this.transport = config.transport ?? createFetchTransport(config.fetch);
+		this.allowedOrigins = new Set(
+			[
+				...(isAbsoluteUrl(config.baseUrl) ? [config.baseUrl] : []),
+				...(config.allowedOrigins ?? []),
+			].map((url) => new URL(url).origin),
+		);
+		this.pluginManager = new PluginManager(this.logger);
 		for (const plugin of config.plugins ?? []) {
 			this.pluginManager.register(plugin);
 		}
 	}
 
-	/** Initializes all plugins. Called lazily on first request. */
+	/** Adds a plugin. It is set up before the next request. */
+	use(plugin: ApiPlugin): this {
+		this.pluginManager.register(plugin);
+		return this;
+	}
+
+	/** Sets up plugins ahead of the first request, which otherwise does it. */
 	async init(): Promise<void> {
-		if (this.initialized) return;
-		this.initPromise ??= this.pluginManager
-			.setup(this)
-			.then(() => {
-				this.initialized = true;
-			})
-			.catch((err) => {
-				this.initPromise = undefined;
-				throw err;
+		const host: PluginHost = {
+			logger: this.logger,
+			requestWithResponse: (path, options) =>
+				this.requestWithResponse(path, options),
+		};
+		while (this.pluginManager.needsSetup) {
+			this.setupPromise ??= this.pluginManager.setup(host).finally(() => {
+				this.setupPromise = undefined;
 			});
-		await this.initPromise;
+			await this.setupPromise;
+		}
 	}
 
 	/** Disposes all plugins. Call when the client is no longer needed. */
 	async dispose(): Promise<void> {
 		await this.pluginManager.dispose();
-		this.initialized = false;
-		this.initPromise = undefined;
 	}
 
 	/**
-	 * Executes an HTTP request through the full plugin pipeline.
+	 * Sends a request and returns the parsed body.
 	 *
-	 * Lifecycle per attempt:
-	 * 1. Build `RequestContext` with merged headers, query, and retry state.
-	 * 2. Run `beforeRequest` hooks (ascending priority). A plugin may set
-	 *    `ctx.syntheticResponse` to skip the transport entirely (e.g. cache hit).
-	 * 3. Merge any `retry.*` meta written by {@link createRetryPlugin}.
-	 * 4. Call transport (skipped when `syntheticResponse` is set).
-	 * 5. Parse the response body (JSON or text).
-	 * 6. Run `afterResponse` hooks (descending priority).
-	 * 7. Retry on retriable status codes; throw on terminal failures.
-	 *
-	 * @param path - Path appended to `ClientConfig.baseUrl`. Should start with `/`.
-	 * @param options - Per-request overrides for method, headers, body, query, etc.
-	 * @returns The parsed response body cast to `T`.
-	 * @throws {@link ApiError} for non-2xx responses.
-	 * @throws {@link RateLimitError} for 429 responses.
-	 * @throws {@link TimeoutError} when `timeoutMs` is exceeded.
+	 * @param path - Path appended to `ClientConfig.baseUrl`.
+	 * @throws {@link ApiError} for non-2xx responses, as {@link AuthError} (401,
+	 *   403), {@link NotFoundError} (404) or {@link RateLimitError} (429) where
+	 *   one applies.
+	 * @throws {@link TimeoutError} when `timeoutMs` or `deadlineMs` runs out.
 	 */
 	async request<T = unknown>(
 		path: string,
-		options: RequestOptions = {},
+		options: RequestOptions & SchemaOptions<T> = {},
 	): Promise<T> {
 		const result = await this.requestWithResponse<T>(path, options);
 		return result.data;
 	}
 
-	/**
-	 * Executes a request and returns the parsed body plus the final response
-	 * context. Use this in wrappers that need response headers, status, or
-	 * plugin metadata while keeping the same error/retry behaviour as
-	 * {@link request}.
-	 */
+	/** Like {@link request}, but also returns the response and plugin metadata. */
 	async requestWithResponse<T = unknown>(
 		path: string,
-		options: RequestOptions = {},
+		options: RequestOptions & SchemaOptions<T> = {},
 	): Promise<ApiResponse<T>> {
+		assertPositive("timeoutMs", options.timeoutMs);
+		assertPositive("deadlineMs", options.deadlineMs);
+		const url = this.resolveRequestUrl(path);
 		await this.init();
 
-		const transport = this.resolveTransport();
-		let retryPolicy = this.resolveInitialRetryPolicy();
-		let lastError: unknown;
+		const deadlineMs = options.deadlineMs ?? this.config.deadlineMs;
+		const abort = createAbortScope(
+			options.signal,
+			deadlineMs,
+			`Request exceeded its ${deadlineMs}ms deadline`,
+		);
+		const initial = this.createContext(path, url, options, abort.signal);
+		let ctx = initial;
+		const deadlineAt = Date.now() + (deadlineMs ?? Number.POSITIVE_INFINITY);
+		let resent = false;
 
-		for (let attempt = 0; attempt < retryPolicy.maxAttempts; attempt++) {
-			const baseCtx = this.buildRequestContext(
-				path,
-				options,
-				attempt,
-				retryPolicy,
-			);
-			const ctx = await this.runBeforeRequest(baseCtx);
-			retryPolicy = this.resolveRetryPolicyFromMeta(ctx, retryPolicy);
+		try {
+			for (let attempt = 0; ; attempt++) {
+				// A resend after refreshed credentials does not use up a retry.
+				const retriesUsed = attempt - (resent ? 1 : 0);
+				ctx = this.nextAttempt(initial, attempt, retriesUsed);
+				ctx = await this.pluginManager.beforeRequest(ctx);
+				const policy = resolveRetryPolicy(this.config.retry, ctx.retry);
+				const maxAttempts = isReplayable(ctx) ? policy.maxAttempts : 1;
+				ctx = {
+					...ctx,
+					retryCount: Math.max(0, maxAttempts - 1 - retriesUsed),
+					timeoutMs: options.timeoutMs ?? ctx.timeoutMs,
+				};
 
-			const retryCount = retryPolicy.maxAttempts - 1 - attempt;
-			let attemptCtx =
-				ctx.retryCount === retryCount ? ctx : { ...ctx, retryCount };
-
-			// An explicit per-request `timeoutMs` wins over plugin defaults
-			// (e.g. createTimeoutPlugin), which run inside `beforeRequest`
-			// and can only see the merged value. Plugin > ClientConfig still
-			// holds when no per-request override is given.
-			if (
-				options.timeoutMs !== undefined &&
-				attemptCtx.timeoutMs !== options.timeoutMs
-			) {
-				attemptCtx = { ...attemptCtx, timeoutMs: options.timeoutMs };
-			}
-
-			let resCtx: ResponseContext;
-			try {
-				resCtx = await this.executeAttempt(attemptCtx, transport, options);
-			} catch (err) {
-				if (!(err instanceof TransportExecutionError)) {
-					throw err;
+				const outcome = await this.runAttempt(ctx, options.signal);
+				const { result } = outcome;
+				if (result && result.error === undefined) {
+					return {
+						data: await validate(result.parsedBody, options.schema),
+						response: result.response,
+						request: ctx,
+						meta: result.meta,
+					};
 				}
 
-				// A caller abort is not a retriable transport failure — fail
-				// fast instead of burning through retry attempts.
-				if (attemptCtx.signal?.aborted) {
-					throw err.cause;
-				}
-
-				lastError = err.cause;
-				if (attempt < retryPolicy.maxAttempts - 1) {
-					await this.waitForRetry(
-						attempt,
-						retryPolicy.baseDelay,
-						retryPolicy.jitter,
-						attemptCtx.signal,
+				if (result?.resend && !resent && !isStreamBody(ctx.body)) {
+					resent = true;
+					await this.pluginManager.onRetry(
+						{ attempt, delayMs: 0, error: outcome.error },
+						ctx,
 					);
 					continue;
 				}
-				throw err.cause;
-			}
 
-			const finalResponse = resCtx.response;
-
-			if (!finalResponse.ok) {
-				const shouldRetry =
-					retryPolicy.retriableCodes.includes(finalResponse.status) &&
-					attempt < retryPolicy.maxAttempts - 1;
-
-				if (shouldRetry) {
-					if (finalResponse.status === 429) {
-						const wait = readRetryAfterMs(finalResponse);
-						await this.waitForRetry(
-							attempt,
-							wait ?? retryPolicy.baseDelay,
-							false,
-							attemptCtx.signal,
-						);
-					} else {
-						await this.waitForRetry(
-							attempt,
-							retryPolicy.baseDelay,
-							retryPolicy.jitter,
-							attemptCtx.signal,
-						);
-					}
-					lastError = normalizeHttpError(finalResponse, resCtx.parsedBody);
-					continue;
+				const delayMs = retryDelay(outcome, policy, retriesUsed);
+				if (abort.signal.aborted) throw abort.signal.reason;
+				if (
+					delayMs === undefined ||
+					ctx.retryCount === 0 ||
+					Date.now() + delayMs >= deadlineAt
+				) {
+					throw outcome.error;
 				}
-
-				const err = normalizeHttpError(finalResponse, resCtx.parsedBody);
-				await this.pluginManager.onError(err, ctx);
-				throw err;
+				await this.pluginManager.onRetry(
+					{ attempt, delayMs, error: outcome.error },
+					ctx,
+				);
+				await sleep(delayMs, abort.signal);
 			}
-
-			return {
-				data: resCtx.parsedBody as T,
-				response: resCtx.response,
-				request: resCtx.request,
-				meta: resCtx.meta,
-			};
+		} catch (err) {
+			await this.pluginManager.onError(err, ctx);
+			throw err;
+		} finally {
+			await this.pluginManager.onFinish(ctx);
+			abort.release();
 		}
-
-		throw lastError;
 	}
 
-	private resolveTransport(): Transport {
-		return (
-			this.config.transport ??
-			(this.config.fetch
-				? createFetchTransport(this.config.fetch)
-				: fetchTransport)
-		);
+	private resolveRequestUrl(path: string): string {
+		if (isAbsoluteUrl(path)) {
+			const { origin } = new URL(path);
+			if (!this.allowedOrigins.has(origin)) {
+				throw new TypeError(
+					`Refusing to send a request to ${origin}. Add it to allowedOrigins to share this client's headers and credentials with it.`,
+				);
+			}
+		}
+		return resolveUrl(this.config.baseUrl, path);
 	}
 
-	private resolveInitialRetryPolicy(): RetryPolicy {
-		const retryCfg = this.config.retry;
-		return {
-			maxAttempts: normalizeRetryMaxAttempts(retryCfg?.maxAttempts),
-			baseDelay: retryCfg?.delayMs ?? 500,
-			jitter: retryCfg?.jitter ?? true,
-			retriableCodes:
-				retryCfg?.retriableStatusCodes ?? DEFAULT_RETRIABLE_STATUS_CODES,
-		};
-	}
-
-	private buildRequestContext(
+	private createContext(
 		path: string,
+		url: string,
 		options: RequestOptions,
-		attempt: number,
-		retryPolicy: RetryPolicy,
+		signal: AbortSignal,
 	): RequestContext {
+		const method = options.method ?? "GET";
+		const sendsJson =
+			options.body !== undefined &&
+			method !== "GET" &&
+			method !== "HEAD" &&
+			!bodyHasOwnContentType(options.body);
 		return {
-			url: resolveUrl(this.config.baseUrl, path),
-			method: options.method ?? "GET",
+			path,
+			url,
+			method,
 			headers: mergeHeaders(
-				bodyHasOwnContentType(options.body)
-					? undefined
-					: { "content-type": "application/json" },
+				sendsJson ? { "content-type": "application/json" } : undefined,
 				this.config.defaultHeaders,
 				options.headers,
 			),
 			body: options.body,
 			query: options.query,
-			signal: options.signal,
+			signal,
 			meta: {},
+			scope: {},
 			cacheKey: options.cacheKey,
+			cache: options.cache,
 			tags: options.tags,
-			retryCount: retryPolicy.maxAttempts - 1 - attempt,
-			attempt,
+			idempotent: options.idempotent ?? !UNSAFE_METHODS.includes(method),
+			retryCount: 0,
+			attempt: 0,
 			timeoutMs: options.timeoutMs ?? this.config.timeoutMs,
+			responseType: options.responseType,
+			errorResponseType: options.errorResponseType,
+			detectError: options.detectError,
 		};
 	}
 
-	private async runBeforeRequest(
-		baseCtx: RequestContext,
-	): Promise<RequestContext> {
-		try {
-			return await this.pluginManager.beforeRequest(baseCtx);
-		} catch (err) {
-			await this.pluginManager.onError(
-				err,
-				getPluginErrorContext(err) ?? baseCtx,
-			);
-			throw err;
-		}
-	}
-
-	private resolveRetryPolicyFromMeta(
-		ctx: RequestContext,
-		current: RetryPolicy,
-	): RetryPolicy {
-		const retryMeta = readRetryMeta(ctx.meta);
+	private nextAttempt(
+		initial: RequestContext,
+		attempt: number,
+		retriesUsed: number,
+	): RequestContext {
+		const { maxAttempts } = resolveRetryPolicy(this.config.retry, undefined);
 		return {
-			maxAttempts:
-				retryMeta.maxAttempts === undefined
-					? current.maxAttempts
-					: normalizeRetryMaxAttempts(retryMeta.maxAttempts),
-			baseDelay: retryMeta.delayMs ?? current.baseDelay,
-			jitter: retryMeta.jitter ?? current.jitter,
-			retriableCodes: retryMeta.retriableStatusCodes ?? current.retriableCodes,
+			...initial,
+			meta: {},
+			attempt,
+			retryCount: isReplayable(initial)
+				? Math.max(0, maxAttempts - 1 - retriesUsed)
+				: 0,
 		};
 	}
 
-	private async executeAttempt(
+	private async runAttempt(
 		ctx: RequestContext,
-		transport: Transport,
-		options: RequestOptions,
+		callerSignal: AbortSignal | undefined,
+	): Promise<AttemptOutcome> {
+		let received: ResponseContext;
+		try {
+			received = await this.exchange(ctx, callerSignal);
+		} catch (error) {
+			return { error };
+		}
+		const result = settleError(
+			received,
+			await this.pluginManager.afterResponse(received),
+		);
+		return { error: result.error, result };
+	}
+
+	/** One round trip. Rejects only when no complete response arrived. */
+	private async exchange(
+		ctx: RequestContext,
+		callerSignal: AbortSignal | undefined,
 	): Promise<ResponseContext> {
-		let rawResponse: Response;
 		if (ctx.syntheticResponse) {
-			// A plugin (e.g. cache) pre-populated the response — skip the
-			// network entirely.
-			rawResponse = ctx.syntheticResponse;
-		} else {
-			try {
-				rawResponse = await transport.execute(ctx);
-			} catch (err) {
-				await this.pluginManager.onError(err, ctx);
-				throw new TransportExecutionError(err);
-			}
+			const { body, error } = ctx.syntheticBody
+				? { body: ctx.syntheticBody.value }
+				: await readBody(ctx.syntheticResponse, ctx);
+			return withError(ctx, ctx.syntheticResponse, body, error);
 		}
 
-		let parsedBody: unknown;
+		const abort = createAbortScope(
+			ctx.signal,
+			ctx.timeoutMs,
+			`Request timed out after ${ctx.timeoutMs}ms`,
+		);
 		try {
-			parsedBody = await parseBody(
-				rawResponse,
-				rawResponse.ok
-					? options.responseType
-					: (options.errorResponseType ?? "auto"),
+			let response = await raceAbort(
+				async () => this.transport.execute({ ...ctx, signal: abort.signal }),
+				abort.signal,
 			);
+			if (ctx.responseType === "stream" && response.ok) {
+				response = followSignal(response, callerSignal);
+			}
+			const { body, error } = await raceAbort(async () => {
+				try {
+					return await readBody(response, ctx);
+				} catch (err) {
+					// The status already says what went wrong.
+					if (!response.ok) return { body: undefined };
+					throw err;
+				}
+			}, abort.signal);
+			return withError(ctx, response, body, error);
 		} catch (err) {
-			await this.pluginManager.onError(err, ctx);
-			throw err;
-		}
-
-		const resCtx: ResponseContext = {
-			request: ctx,
-			response: rawResponse,
-			parsedBody,
-			meta: {},
-		};
-
-		try {
-			return await this.pluginManager.afterResponse(resCtx);
-		} catch (err) {
-			await this.pluginManager.onError(err, ctx);
-			throw err;
+			throw abort.signal.aborted ? abort.signal.reason : err;
+		} finally {
+			abort.release();
 		}
 	}
 
 	// ─── Convenience methods ────────────────────────────────────────────────────
-	// Each method is a thin wrapper around request() that fixes the HTTP verb.
 
-	/** Sends a GET request. The response body is not cached unless a cache plugin is registered. */
-	get<T = unknown>(
-		path: string,
-		options?: Omit<RequestOptions, "method">,
-	): Promise<T> {
+	get<T = unknown>(path: string, options?: MethodOptions<T>): Promise<T> {
 		return this.request<T>(path, { ...options, method: "GET" });
 	}
 
+	/** Not retried unless `options.idempotent` is `true`. */
 	post<T = unknown>(
 		path: string,
 		body?: unknown,
-		options?: Omit<RequestOptions, "method" | "body">,
+		options?: BodylessOptions<T>,
 	): Promise<T> {
 		return this.request<T>(path, { ...options, method: "POST", body });
 	}
@@ -437,67 +347,47 @@ export class BaseHttpClient {
 	put<T = unknown>(
 		path: string,
 		body?: unknown,
-		options?: Omit<RequestOptions, "method" | "body">,
+		options?: BodylessOptions<T>,
 	): Promise<T> {
 		return this.request<T>(path, { ...options, method: "PUT", body });
 	}
 
+	/** Not retried unless `options.idempotent` is `true`. */
 	patch<T = unknown>(
 		path: string,
 		body?: unknown,
-		options?: Omit<RequestOptions, "method" | "body">,
+		options?: BodylessOptions<T>,
 	): Promise<T> {
 		return this.request<T>(path, { ...options, method: "PATCH", body });
 	}
 
-	delete<T = unknown>(
-		path: string,
-		options?: Omit<RequestOptions, "method">,
-	): Promise<T> {
+	delete<T = unknown>(path: string, options?: MethodOptions<T>): Promise<T> {
 		return this.request<T>(path, { ...options, method: "DELETE" });
 	}
 
-	head<T = unknown>(
+	/** Returns the response headers, which are all a HEAD response has. */
+	async head(
 		path: string,
-		options?: Omit<RequestOptions, "method">,
-	): Promise<T> {
-		return this.request<T>(path, { ...options, method: "HEAD" });
+		options?: Omit<RequestOptions, "method" | "body">,
+	): Promise<Headers> {
+		const { response } = await this.requestWithResponse(path, {
+			...options,
+			method: "HEAD",
+		});
+		return response.headers;
 	}
 
-	options<T = unknown>(
-		path: string,
-		options?: Omit<RequestOptions, "method">,
-	): Promise<T> {
+	options<T = unknown>(path: string, options?: MethodOptions<T>): Promise<T> {
 		return this.request<T>(path, { ...options, method: "OPTIONS" });
 	}
 
 	/**
-	 * Executes a GraphQL query or mutation against a single endpoint path.
+	 * Runs a GraphQL operation and returns its `data`. Queries are retried like a
+	 * GET; mutations only when `options.idempotent` is `true`.
 	 *
-	 * The request is a `POST` with `content-type: application/json` carrying
-	 * `{ query, variables?, operationName? }` as the body. It flows through
-	 * the full plugin lifecycle (beforeRequest → transport → afterResponse →
-	 * onError) and respects all retry configuration, exactly like REST calls.
-	 *
-	 * **Error handling:**
-	 * - HTTP-level failures (429, 500, timeout) throw the same error classes
-	 *   as REST requests (`RateLimitError`, `ApiError`, `TimeoutError`).
-	 * - A successful HTTP 200 that contains a non-empty `errors` array throws
-	 *   {@link GraphQLRequestError}, which extends `ApiError`.
-	 *
-	 * **Caching:**
-	 * The cache plugin skips `POST` requests by default. Pass an explicit
-	 * `cacheKey` in options to opt a specific operation into caching.
-	 *
-	 * @typeParam TData - Shape of the `data` field in the GraphQL response.
-	 * @typeParam TVariables - Shape of the `variables` object. Defaults to
-	 *   `Record<string, unknown>`.
-	 * @param path - Endpoint path, e.g. `"/graphql"`. Appended to `baseUrl`.
-	 * @param options - Query document, variables, and optional per-request overrides.
-	 * @returns The `data` field from the GraphQL response envelope.
-	 * @throws {@link GraphQLRequestError} when `response.errors` is non-empty.
-	 * @throws {@link ApiError} / {@link RateLimitError} / {@link TimeoutError} on
-	 *   HTTP-level failures.
+	 * @throws {@link GraphQLRequestError} when the response contains `errors`,
+	 *   whatever its HTTP status, except 429, which stays a
+	 *   {@link RateLimitError}.
 	 *
 	 * @example
 	 * ```ts
@@ -511,109 +401,91 @@ export class BaseHttpClient {
 		TData = unknown,
 		TVariables extends object = Record<string, unknown>,
 	>(path: string, options: GraphQLRequestOptions<TVariables>): Promise<TData> {
-		// `data` may be undefined if the server returned an empty response —
-		// safe to cast because TData defaults to unknown.
 		const result = await executeGraphQL<TData, TVariables>(this, path, options);
 		return result.data;
-	}
-
-	/**
-	 * Invokes every registered plugin's `onError` hook. Exposed so standalone
-	 * helpers (e.g. {@link graphqlWithResponse}) can report errors that occur
-	 * after the request pipeline — such as GraphQL application errors — to
-	 * plugins in the same way as transport and HTTP failures.
-	 */
-	async notifyError(error: unknown, ctx: RequestContext): Promise<void> {
-		await this.pluginManager.onError(error, ctx);
-	}
-
-	private async waitForRetry(
-		attempt: number,
-		baseDelay: number,
-		useJitter: boolean,
-		signal?: AbortSignal,
-	): Promise<void> {
-		// Exponential backoff: delay * 2^attempt
-		const exponential = baseDelay * 2 ** attempt;
-		const ms = useJitter
-			? exponential * (0.5 + Math.random() * 0.5)
-			: exponential;
-		await sleepWithSignal(Math.round(ms), signal);
 	}
 }
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
-function sleepWithSignal(ms: number, signal?: AbortSignal): Promise<void> {
-	if (signal?.aborted) return Promise.reject(getAbortReason(signal));
-	if (ms <= 0) return sleep(0);
-	return new Promise((resolve, reject) => {
-		let onAbort: (() => void) | undefined;
-		const cleanup = () => {
-			if (onAbort) signal?.removeEventListener("abort", onAbort);
-		};
-		const timer = setTimeout(() => {
-			cleanup();
-			resolve();
-		}, ms);
-		onAbort = () => {
-			clearTimeout(timer);
-			cleanup();
-			reject(getAbortReason(signal));
-		};
-		signal?.addEventListener("abort", onAbort, { once: true });
-	});
+/** `result` is missing when no complete response arrived. */
+interface AttemptOutcome {
+	error: unknown;
+	result?: ResponseContext;
 }
 
-function getAbortReason(signal?: AbortSignal): unknown {
-	if (signal?.reason !== undefined) return signal.reason;
-	if (typeof DOMException !== "undefined") {
-		return new DOMException("The operation was aborted.", "AbortError");
-	}
-	return new Error("The operation was aborted.");
+/** Time to wait before another attempt, or `undefined` when one would not help. */
+function retryDelay(
+	outcome: AttemptOutcome,
+	policy: RetryPolicy,
+	retriesUsed: number,
+): number | undefined {
+	if (!outcome.result) return backoffMs(policy, retriesUsed);
+
+	const { status, headers } = outcome.result.response;
+	if (!policy.retriableStatusCodes.includes(status)) return undefined;
+	const retryAfterMs = parseRetryAfterMs(headers.get("retry-after"));
+	if (retryAfterMs === undefined) return backoffMs(policy, retriesUsed);
+	return retryAfterMs > policy.maxRetryAfterMs ? undefined : retryAfterMs;
 }
 
-async function parseBody(
+function withError(
+	request: RequestContext,
 	response: Response,
-	responseType: ResponseType = "auto",
-): Promise<unknown> {
-	if (responseType === "arrayBuffer") return response.arrayBuffer();
-	if (responseType === "blob") return response.blob();
-
-	if (response.status === 204 || response.status === 205) return undefined;
-	if (response.headers.get("content-length") === "0") return undefined;
-
-	const text = await response.text();
-	if (responseType === "text") return text;
-	if (!text) return undefined;
-
-	if (responseType === "json") return JSON.parse(text);
-
-	if (isJsonContentType(response.headers.get("content-type"))) {
-		return JSON.parse(text);
-	}
-	return text;
+	parsedBody: unknown,
+	parseError?: Error,
+): ResponseContext {
+	const ctx: ResponseContext = {
+		request,
+		response,
+		parsedBody,
+		meta: {},
+		error:
+			parseError ??
+			(response.ok
+				? undefined
+				: createResponseError(response, parsedBody, request)),
+	};
+	if (parseError) return ctx;
+	return { ...ctx, error: request.detectError?.(ctx) ?? ctx.error };
 }
 
-function normalizeHttpError(response: Response, body: unknown): ApiError {
-	const details = responseErrorDetails(response);
-	if (response.status === 429) {
-		return new RateLimitError(
-			readRetryAfterMs(response),
-			body,
-			undefined,
-			details,
+/** Works the error out again when a plugin swapped the response or body. */
+function settleError(
+	before: ResponseContext,
+	after: ResponseContext,
+): ResponseContext {
+	const changed =
+		after.response !== before.response ||
+		after.parsedBody !== before.parsedBody;
+	if (!changed || after.error !== before.error) return after;
+	const { error } = withError(after.request, after.response, after.parsedBody);
+	return { ...after, error };
+}
+
+async function validate<T>(
+	data: unknown,
+	schema: StandardSchema<T> | undefined,
+): Promise<T> {
+	if (!schema) return data as T;
+	const result = await schema["~standard"].validate(data);
+	if (result.issues) {
+		const reasons = result.issues.map((issue) => issue.message).join("; ");
+		throw new ValidationError(
+			`Response did not match its schema: ${reasons}`,
+			result.issues,
 		);
 	}
-	return new ApiError(
-		`Request failed with status ${response.status}`,
-		response.status,
-		body,
-		undefined,
-		details,
-	);
+	return result.value;
 }
 
-function readRetryAfterMs(response: Response): number | undefined {
-	return parseRetryAfterMs(response.headers.get("retry-after"));
+function assertConfig(config: ClientConfig): void {
+	if (/[?#]/.test(config.baseUrl)) {
+		throw new TypeError(
+			"baseUrl must not contain a query string or fragment. Pass parameters through `query`.",
+		);
+	}
+	assertPositive("timeoutMs", config.timeoutMs);
+	assertPositive("deadlineMs", config.deadlineMs);
+	assertRetryOptions(config.retry);
 }

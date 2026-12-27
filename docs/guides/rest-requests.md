@@ -11,13 +11,14 @@ client.post<T>(path, body, options);
 client.put<T>(path, body, options);
 client.patch<T>(path, body, options);
 client.delete<T>(path, options);
-client.head<T>(path, options);
+client.head(path, options); // returns Headers
 client.options<T>(path, options);
 client.request<T>(path, { method: "POST", body });
 ```
 
 `path` may start with `/` or omit it. Both are joined safely with `baseUrl`.
-Absolute URLs are also supported.
+Absolute URLs work when they point to the `baseUrl` origin or one listed in
+`allowedOrigins`. Others throw, so credentials are not sent to another host.
 
 ## Request Options
 
@@ -45,22 +46,46 @@ await client.get("/movies", {
 | `headers` | Per-request headers. These override `defaultHeaders`. |
 | `body` | Request body. Objects/arrays are JSON encoded; strings and `BodyInit` values are sent as-is. |
 | `query` | Query string values. Arrays become repeated query parameters. |
-| `timeoutMs` | Per-request timeout override. |
-| `signal` | Caller-provided abort signal. Composes with timeout handling. |
-| `cacheKey` | Explicit key for cache plugins. |
+| `timeoutMs` | Limit for each attempt, response body included. |
+| `deadlineMs` | Limit for the whole call, retries and queueing included. |
+| `idempotent` | Whether the request is safe to repeat. Defaults to `false` for POST and PATCH. |
+| `signal` | Cancels the request at any stage, including queueing and retry waits. |
+| `cacheKey` | Exact cache key. Opts any method into caching. |
+| `cache` | `false`, or `{ reload, ttlMs, staleWhileRevalidateMs }`. |
+| `detectError` | Turns a response into an error, for APIs that report errors in a 200. |
+| `schema` | Validates the result with a Standard Schema library and infers its type. |
 | `tags` | Labels plugins can use for cache invalidation or metrics. |
-| `responseType` | Override response parsing with `json`, `text`, `arrayBuffer`, or `blob`. Defaults to `auto`. |
+| `responseType` | Override response parsing with `json`, `text`, `arrayBuffer`, `blob`, or `stream`. Defaults to `auto`. |
 | `errorResponseType` | Override non-2xx body parsing. Defaults to `auto`. |
 
 ### `responseType` quick reference
 
 | `responseType` | Returns | Common use case |
 | --- | --- | --- |
-| `auto` (default) | Auto-detected value from `content-type` (`json`, `text`, or binary fallback) | Most API calls where response format is standard and predictable. |
+| `auto` (default) | Parsed JSON for JSON content types, otherwise text | Most API calls where response format is standard and predictable. |
 | `json` | Parsed JSON value | REST/GraphQL responses that always return structured JSON. |
 | `text` | UTF-8 string | Plain text endpoints, HTML fragments, or server messages. |
 | `arrayBuffer` | `ArrayBuffer` | File downloads, protobuf payloads, or any binary processing pipeline. |
 | `blob` | `Blob` (when available) | Browser-first file handling, previews, and upload/download flows. |
+| `stream` | `ReadableStream`, or `null` without a body | Large downloads and server-sent events. |
+
+`timeoutMs` and `deadlineMs` stop applying to a streamed response once its
+headers arrive. `signal` still cancels it.
+
+## Validating Responses
+
+Pass a schema from Zod, Valibot, ArkType, or any other Standard Schema library:
+
+```ts
+const User = z.object({ id: z.number(), name: z.string() });
+
+const user = await client.get("/users/1", { schema: User });
+user.name; // string
+```
+
+A response that does not match throws `ValidationError` with its `issues`.
+
+## Headers
 
 `headers` and `defaultHeaders` accept any `HeadersInit` shape: plain objects,
 native `Headers`, or `[name, value]` tuples. Header names are normalized

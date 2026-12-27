@@ -47,11 +47,13 @@ the install, validation, and package dry-run steps without publishing.
 ## CI Workflow
 
 `.github/workflows/ci.yml` runs on pull requests, pushes to `main`, and manual
-dispatch. It runs:
+dispatch, on every supported Node version. It runs:
 
 - non-mutating Biome check
 - Bun test suite
-- package build
+- package build, export and type checks, and bundle size limits
+- the built package on Node against a local server
+- the igdb, tmdb, and anilist wrapper suites with this build (informational)
 - ESM and CommonJS smoke tests
 - npm package dry-run
 - dependency review on pull requests

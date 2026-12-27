@@ -3,18 +3,7 @@ import type { RequestContext } from "../context/RequestContext";
 import type { ResponseContext } from "../context/ResponseContext";
 import { PluginManager } from "../plugin/PluginManager";
 import type { ApiPlugin } from "../plugin/types";
-
-function makeCtx(overrides: Partial<RequestContext> = {}): RequestContext {
-	return {
-		url: "https://api.test/v1",
-		method: "GET",
-		headers: {},
-		meta: {},
-		retryCount: 0,
-		attempt: 0,
-		...overrides,
-	};
-}
+import { requestContext as makeCtx } from "./support";
 
 function makeResCtx(ctx: RequestContext): ResponseContext {
 	return {
@@ -39,12 +28,12 @@ describe("PluginManager", () => {
 		expect(spy).not.toHaveBeenCalled();
 	});
 
-	it("runs beforeRequest in ascending priority order", async () => {
+	it("runs beforeRequest in phase order", async () => {
 		const order: string[] = [];
 		const pm = new PluginManager();
 		pm.register({
 			name: "b",
-			priority: 200,
+			phase: "limit",
 			beforeRequest(ctx) {
 				order.push("b");
 				return ctx;
@@ -52,7 +41,7 @@ describe("PluginManager", () => {
 		});
 		pm.register({
 			name: "a",
-			priority: 10,
+			phase: "observe",
 			beforeRequest(ctx) {
 				order.push("a");
 				return ctx;
@@ -62,12 +51,12 @@ describe("PluginManager", () => {
 		expect(order).toEqual(["a", "b"]);
 	});
 
-	it("runs afterResponse in descending priority order", async () => {
+	it("runs afterResponse in reverse phase order", async () => {
 		const order: string[] = [];
 		const pm = new PluginManager();
 		pm.register({
 			name: "a",
-			priority: 10,
+			phase: "observe",
 			afterResponse(ctx) {
 				order.push("a");
 				return ctx;
@@ -75,13 +64,13 @@ describe("PluginManager", () => {
 		});
 		pm.register({
 			name: "b",
-			priority: 200,
+			phase: "limit",
 			afterResponse(ctx) {
 				order.push("b");
 				return ctx;
 			},
 		});
-		const ctx = makeCtx();
+		const ctx = await pm.beforeRequest(makeCtx());
 		await pm.afterResponse(makeResCtx(ctx));
 		expect(order).toEqual(["b", "a"]);
 	});
@@ -90,14 +79,14 @@ describe("PluginManager", () => {
 		const pm = new PluginManager();
 		pm.register({
 			name: "tagger",
-			priority: 1,
+			phase: "observe",
 			beforeRequest(ctx) {
 				return { ...ctx, meta: { ...ctx.meta, tagged: true } };
 			},
 		});
 		pm.register({
 			name: "checker",
-			priority: 2,
+			phase: "limit",
 			beforeRequest(ctx) {
 				expect(ctx.meta.tagged).toBe(true);
 				return ctx;
@@ -132,19 +121,19 @@ describe("PluginManager", () => {
 		await pm.onError(new Error("original"), makeCtx());
 	});
 
-	it("calls dispose in reverse priority order", async () => {
+	it("calls dispose in reverse phase order", async () => {
 		const order: string[] = [];
 		const pm = new PluginManager();
 		pm.register({
 			name: "a",
-			priority: 10,
+			phase: "observe",
 			dispose() {
 				order.push("a");
 			},
 		});
 		pm.register({
 			name: "b",
-			priority: 200,
+			phase: "limit",
 			dispose() {
 				order.push("b");
 			},

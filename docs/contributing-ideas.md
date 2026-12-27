@@ -9,7 +9,6 @@ These are starter issue ideas for contributors who want to help improve
   wrapper setup.
 - Expand the custom transport guide with a deterministic test transport and a
   tracing transport example.
-- Add a guide for choosing between global retry config and `createRetryPlugin`.
 - Add a guide for using exported error guards with `unknown` catch values.
 - Add a compatibility note for Bun, Node, browsers, and edge runtimes.
 
@@ -17,9 +16,7 @@ These are starter issue ideas for contributors who want to help improve
 
 - Add more tests for mixed header input shapes: plain objects, `Headers`, and
   tuple arrays.
-- Add tests for plugin ordering when multiple plugins update request metadata.
 - Add tests for GraphQL partial data with errors.
-- Add tests for retry behavior with `retry-after` HTTP-date values.
 - Add tests for custom fetch receiving the final normalized request options.
 
 ## Developer experience

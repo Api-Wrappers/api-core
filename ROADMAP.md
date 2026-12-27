@@ -15,7 +15,7 @@ and easy for wrapper packages to adopt without duplicating HTTP plumbing.
 
 ## Near term
 
-- Expand docs around plugin ordering, error handling, and transport behavior.
+- Move the IGDB, TMDB, and AniList wrappers to 2.0.
 - Add more copy-pasteable wrapper author recipes.
 - Improve contributor onboarding with starter issues and clearer review
   expectations.
@@ -23,7 +23,7 @@ and easy for wrapper packages to adopt without duplicating HTTP plumbing.
 
 ## Later
 
-- Add more transport examples for observability and request tracing.
+- Conditional requests with `ETag` and `Cache-Control: max-age` in the cache.
 - Document recommended patterns for generated endpoint packages.
 - Evaluate additional plugin primitives only when multiple wrapper packages need
   the same behavior.

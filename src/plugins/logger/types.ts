@@ -1,22 +1,17 @@
-export interface LoggerInterface {
-	info(message: string, data?: unknown): void;
-	warn?(message: string, data?: unknown): void;
-	error(message: string, data?: unknown): void;
-}
+import type { LoggerInterface } from "../../types/logger";
 
 export interface LoggerPluginOptions {
 	logRequest?: boolean;
 	logResponse?: boolean;
+	/** Log retries (as warnings) and the final error. */
 	logError?: boolean;
 	/**
 	 * Include `ctx.body` in request logs. Defaults to `false` so sensitive
 	 * payloads are not emitted unless a caller opts in.
 	 */
 	logBody?: boolean;
-	/**
-	 * Optional hook for redacting or shaping the request body when `logBody` is
-	 * enabled. Return value is passed to `logger.info`.
-	 */
+	/** Shapes the body before it is logged when `logBody` is on. */
 	redactBody?: (body: unknown) => unknown;
+	/** Defaults to the client's logger. */
 	logger?: LoggerInterface;
 }
