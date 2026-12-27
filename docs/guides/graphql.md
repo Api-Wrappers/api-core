@@ -7,12 +7,8 @@ plugins all still apply.
 ## Basic Query
 
 ```ts
-const data = await client.graphql("/", {
-	query: `
-		query {
-			Viewer { id name }
-		}
-	`,
+const data = await client.graphql<{ Viewer: User }>("/", {
+	query: "query { Viewer { id name } }",
 });
 ```
 
@@ -28,10 +24,7 @@ const GET_VIEWER = gql`
 	}
 `;
 
-await client.graphql("/", {
-	query: GET_VIEWER,
-	signal: abortController.signal,
-});
+await client.graphql("/", { query: GET_VIEWER });
 ```
 
 ## Typed Query And Variables
@@ -73,7 +66,7 @@ the response also contains partial data.
 import { isGraphQLRequestError } from "@api-wrappers/api-core";
 
 try {
-	await client.graphql("/graphql", { query });
+	await client.graphql("/graphql", { query: "{ Viewer { id } }" });
 } catch (error) {
 	if (isGraphQLRequestError(error)) {
 		console.log(error.graphqlErrors);
@@ -101,12 +94,11 @@ reports application errors to plugins through `onError`, just like
 ```ts
 import { graphqlWithResponse } from "@api-wrappers/api-core";
 
-const result = await graphqlWithResponse<GetMediaQuery>(client, "/graphql", {
-	query: GET_MEDIA,
-	variables: { id: 1 },
+const result = await graphqlWithResponse<{ Viewer: User }>(client, "/graphql", {
+	query: "query { Viewer { id name } }",
 });
 
-result.data.Media.title.romaji;
+result.data.Viewer.name;
 result.response.headers.get("x-ratelimit-remaining");
 result.extensions;
 ```
@@ -119,10 +111,12 @@ given, so include the user when the data is private. Responses with errors are
 never cached.
 
 ```ts
-await client.graphql<GetMediaQuery, GetMediaVariables>("/", {
-	query: GET_MEDIA,
+const id = 1;
+
+await client.graphql("/", {
+	query: "query ($id: Int) { Media(id: $id) { id } }",
 	variables: { id },
-	cacheKey: `gql:GetMedia:${id}`,
+	cacheKey: `media:${id}`,
 	tags: ["media"],
 });
 ```

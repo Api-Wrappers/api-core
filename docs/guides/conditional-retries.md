@@ -3,6 +3,8 @@
 Requests are not retried unless you set `retry` or add `createRetryPlugin`.
 
 ```ts
+import { createClient } from "@api-wrappers/api-core";
+
 const client = createClient({
 	baseUrl: "https://api.example.com",
 	retry: { maxAttempts: 3, delayMs: 300 },
@@ -47,6 +49,8 @@ instead of waiting for a timeout.
 `createRetryPlugin` changes the policy for requests that match `when`:
 
 ```ts
+import { createRetryPlugin } from "@api-wrappers/api-core";
+
 createRetryPlugin({
 	maxAttempts: 5,
 	when: (ctx) => ctx.tags?.includes("background") === true,

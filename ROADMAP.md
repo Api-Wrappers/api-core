@@ -9,16 +9,11 @@ and easy for wrapper packages to adopt without duplicating HTTP plumbing.
 - Keep the public runtime API small and stable.
 - Preserve strict TypeScript support for wrappers and application consumers.
 - Maintain Bun, Node, browser, and edge runtime compatibility.
-- Improve examples for common wrapper needs: auth, retries, timeouts, caching,
-  rate limits, GraphQL, and custom transports.
 - Keep tests deterministic by making network execution replaceable.
 
 ## Near term
 
-- Move the IGDB, TMDB, and AniList wrappers to 2.0.
-- Add more copy-pasteable wrapper author recipes.
-- Improve contributor onboarding with starter issues and clearer review
-  expectations.
+- Add recipes for problems people run into.
 - Keep package metadata, exports, and generated declarations easy to audit.
 
 ## Later

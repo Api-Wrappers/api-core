@@ -27,6 +27,8 @@ An absolute URL on another origin throws, because the request would carry your
 default headers and credentials. List the origins you trust:
 
 ```ts
+import { createClient } from "@api-wrappers/api-core";
+
 const client = createClient({
 	baseUrl: "https://api.example.com",
 	allowedOrigins: ["https://uploads.example.com"],

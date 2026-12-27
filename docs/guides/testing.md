@@ -4,12 +4,13 @@
 network. Plugins, retries, parsing, and errors still run.
 
 ```ts
+import { expect } from "bun:test"; // or your test runner
 import { createClient } from "@api-wrappers/api-core";
 import { createMockTransport, jsonResponse } from "@api-wrappers/api-core/testing";
 
 const transport = createMockTransport([
 	jsonResponse({}, { status: 503 }),
-	jsonResponse({ id: 1 }),
+	jsonResponse({ id: 1, name: "Ada" }),
 ]);
 const client = createClient({
 	baseUrl: "https://api.example.com",
@@ -17,7 +18,8 @@ const client = createClient({
 	transport,
 });
 
-expect(await client.get("/users/1")).toEqual({ id: 1 });
+const user = await client.get<User>("/users/1");
+expect(user).toEqual({ id: 1, name: "Ada" });
 expect(transport.requests).toHaveLength(2);
 expect(transport.requests[0]?.url).toBe("https://api.example.com/users/1");
 ```
@@ -28,6 +30,8 @@ the list rejects like a lost connection.
 Pass a function to answer every request:
 
 ```ts
+import { createMockTransport, jsonResponse } from "@api-wrappers/api-core/testing";
+
 const transport = createMockTransport((request) =>
 	request.url.endsWith("/missing")
 		? jsonResponse({ message: "not found" }, { status: 404 })

@@ -24,6 +24,7 @@ bun run verify
 - `bun run check:ci`
 - `bun run typecheck`
 - `bun test`
+- `bun run test:docs`, which compiles every snippet in the docs and `examples/`
 - `bun run build`
 - `bun run lint:package`
 - `bun run size`
@@ -75,5 +76,6 @@ contract. When adding examples:
 
 ## Good first contribution areas
 
-See [docs/contributing-ideas.md](docs/contributing-ideas.md) for starter issue
-ideas that are useful without requiring deep knowledge of the whole runtime.
+- Add a [recipe](docs/examples.md) for something you built.
+- Make a confusing paragraph in the docs clearer.
+- Add a test for an error path that has none.

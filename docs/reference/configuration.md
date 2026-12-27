@@ -1,129 +1,66 @@
-# Configuration Reference
+# Configuration
 
-## `ClientConfig`
+## Client
 
-```ts
-interface ClientConfig {
-	baseUrl: string;
-	allowedOrigins?: readonly string[];
-	defaultHeaders?: HeaderInput;
-	plugins?: ApiPlugin[];
-	transport?: Transport;
-	fetch?: FetchLike;
-	timeoutMs?: number;
-	deadlineMs?: number;
-	retry?: RetryConfig;
-	logger?: LoggerInterface;
-}
-```
+Passed to `createClient` or `BaseHttpClient`. Only `baseUrl` is required.
 
-| Field | Description |
+| Option | |
 | --- | --- |
-| `baseUrl` | Base URL prepended to request paths. No query string or fragment. |
-| `allowedOrigins` | Other origins that absolute request URLs may point to. |
-| `defaultHeaders` | Headers merged into every request. |
-| `plugins` | Plugins registered for the client lifetime. |
-| `transport` | Custom request executor. Takes precedence over `fetch`. |
-| `fetch` | Custom fetch implementation used by the default transport. |
-| `timeoutMs` | Default limit for each attempt, response body included. |
-| `deadlineMs` | Default limit for a whole call, retries and queueing included. |
-| `retry` | Global retry policy. |
-| `logger` | Logger used for internal diagnostics. |
+| `baseUrl` | Put in front of every path. No query string or fragment. |
+| `allowedOrigins` | Other origins that absolute URLs may point to |
+| `defaultHeaders` | Sent with every request |
+| `plugins` | See [Built-in plugins](../guides/built-in-plugins.md) |
+| `timeoutMs` | Limit for each attempt, response body included |
+| `deadlineMs` | Limit for a whole call, retries and queueing included |
+| `retry` | See [below](#retry). Without it, nothing is retried. |
+| `logger` | For diagnostics and the logger plugin. Defaults to `console`. |
+| `fetch` | Replaces the global `fetch` |
+| `transport` | Replaces the network layer, and wins over `fetch` |
 
-## `RequestOptions`
+## Requests
 
-```ts
-interface RequestOptions {
-	method?: HttpMethod;
-	headers?: HeaderInput;
-	body?: unknown;
-	query?: QueryParams;
-	signal?: AbortSignal;
-	timeoutMs?: number;
-	deadlineMs?: number;
-	idempotent?: boolean;
-	cacheKey?: string;
-	cache?: false | CacheRequestOptions;
-	tags?: string[];
-	responseType?: ResponseType;
-	errorResponseType?: Exclude<ResponseType, "stream">;
-	detectError?: (ctx: ResponseContext) => Error | undefined;
-}
-```
+`RequestOptions` are in [Requests](../guides/rest-requests.md#options).
 
-Request methods also accept `schema`, any
-[Standard Schema](https://standardschema.dev), which validates the result and
-sets its type.
+GraphQL calls take `query`, `variables`, `operationName`, `headers`, `signal`,
+`timeoutMs`, `deadlineMs`, `idempotent`, `cacheKey`, `cache`, and `tags`.
 
-## `GraphQLRequestOptions<TVariables>`
+## Retry
 
-```ts
-interface GraphQLRequestOptions<TVariables extends object = Record<string, unknown>> {
-	query: string;
-	variables?: TVariables;
-	operationName?: string;
-	headers?: HeaderInput;
-	signal?: AbortSignal;
-	timeoutMs?: number;
-	deadlineMs?: number;
-	idempotent?: boolean;
-	cacheKey?: string;
-	cache?: false | CacheRequestOptions;
-	tags?: string[];
-}
-```
+| Option | Default | |
+| --- | --- | --- |
+| `maxAttempts` | required | Includes the first attempt, so `1` turns retries off |
+| `delayMs` | `500` | First wait. It doubles after each attempt. |
+| `jitter` | `true` | Shortens each wait by a random amount |
+| `retriableStatusCodes` | `[429, 500, 502, 503, 504]` | |
+| `maxRetryAfterMs` | `60_000` | Fails at once when `Retry-After` is longer |
 
-## `RetryConfig`
-
-```ts
-interface RetryConfig {
-	maxAttempts: number;
-	delayMs?: number;
-	jitter?: boolean;
-	retriableStatusCodes?: readonly number[];
-	maxRetryAfterMs?: number;
-}
-```
-
-`maxAttempts` includes the first attempt. A value of `1` means no retry.
 See [Retries](../guides/conditional-retries.md) for which requests qualify.
 
-## Query Types
+## Headers and queries
+
+Headers can be a plain object, a `Headers`, or `[name, value]` pairs. Names are
+lowercased, and a request's headers win over the client's.
+
+Query values are strings, numbers, booleans, or arrays of them. Nullish values
+are skipped, and arrays become repeated parameters.
+
+## Transport
+
+A transport sends the request and returns a `Response`. Build on the default one
+to change what happens around it:
 
 ```ts
-type HeaderInput = HeadersInit;
+import { fetchTransport, type Transport } from "@api-wrappers/api-core";
 
-type FetchLike = (
-	input: string | URL | Request,
-	init?: RequestInit,
-) => Promise<Response>;
-
-type QueryPrimitive = string | number | boolean;
-
-type QueryValue =
-	| QueryPrimitive
-	| null
-	| undefined
-	| readonly (QueryPrimitive | null | undefined)[];
-
-type QueryParams = Record<string, QueryValue>;
+const transport: Transport = {
+	async execute(ctx) {
+		const response = await fetchTransport.execute(ctx);
+		console.log(ctx.method, ctx.path, response.status);
+		return response;
+	},
+};
 ```
 
-Nullish query values are skipped. Array query values are emitted as repeated
-query parameters.
-
-Headers accept the same shapes as `fetch`: a plain object, a `Headers`
-instance, or `[name, value]` tuples. Header names are normalized to lowercase
-internally and later sources override earlier sources case-insensitively.
-
-## `Transport`
-
-```ts
-interface Transport {
-	execute(ctx: RequestContext): Promise<Response>;
-}
-```
-
-Pass `ctx.signal` on: it aborts on the caller's signal and on timeouts, which
-the client enforces. Custom transports are useful for tests, tracing, custom networking layers, or
-non-fetch runtimes.
+One written from scratch has to add `ctx.query` to `ctx.url`, encode `ctx.body`,
+and pass on `ctx.signal`, which the client aborts on timeouts and when the caller
+cancels.

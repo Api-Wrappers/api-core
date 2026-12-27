@@ -1,28 +1,25 @@
-# REST Requests
-
-The client exposes convenience methods for common HTTP verbs and a generic
-`request` method for custom cases.
-
-## Methods
+# Requests
 
 ```ts
-client.get<T>(path, options);
-client.post<T>(path, body, options);
-client.put<T>(path, body, options);
-client.patch<T>(path, body, options);
-client.delete<T>(path, options);
-client.head(path, options); // returns Headers
-client.options<T>(path, options);
-client.request<T>(path, { method: "POST", body });
+const user = await client.get<User>("/users/1");
+await client.post("/users", { name: "Ada" });
+await client.put("/users/1", { name: "Ada" });
+await client.patch("/users/1", { name: "Ada" });
+await client.delete("/users/1");
 ```
+
+`head()`, `options()`, and `request()`, which takes a `method`, are in the
+[client reference](../reference/client.md).
 
 `path` may start with `/` or omit it. Both are joined safely with `baseUrl`.
 Absolute URLs work when they point to the `baseUrl` origin or one listed in
 `allowedOrigins`. Others throw, so credentials are not sent to another host.
 
-## Request Options
+## Options
 
 ```ts
+const controller = new AbortController();
+
 await client.get("/movies", {
 	query: {
 		page: 1,
@@ -34,11 +31,14 @@ await client.get("/movies", {
 		accept: "application/json",
 	},
 	timeoutMs: 10_000,
-	signal: abortController.signal,
+	signal: controller.signal,
 	cacheKey: "movies:page:1",
 	tags: ["movies"],
 });
 ```
+
+Arrays become repeated query parameters, and nullish values are skipped:
+`?page=1&language=en-US&with_genres=28&with_genres=12`.
 
 | Option | Description |
 | --- | --- |
@@ -77,9 +77,11 @@ headers arrive. `signal` still cancels it.
 Pass a schema from Zod, Valibot, ArkType, or any other Standard Schema library:
 
 ```ts
-const User = z.object({ id: z.number(), name: z.string() });
+import { z } from "zod";
 
-const user = await client.get("/users/1", { schema: User });
+const UserSchema = z.object({ id: z.number(), name: z.string() });
+
+const user = await client.get("/users/1", { schema: UserSchema });
 user.name; // string
 ```
 
@@ -103,7 +105,7 @@ boundary:
 
 ```ts
 const form = new FormData();
-form.append("avatar", file);
+form.append("avatar", new Blob(["..."], { type: "image/png" }));
 
 await client.post("/users/1/avatar", form);
 
@@ -137,7 +139,7 @@ Some APIs expect a custom text query language rather than JSON. Pass a string
 body and override `content-type`.
 
 ```ts
-const games = await client.post<Game[]>(
+const games = await client.post<{ name: string }[]>(
 	"/games",
 	"fields name,rating; sort rating desc; limit 10;",
 	{
@@ -167,23 +169,29 @@ const bytes = await client.post<ArrayBuffer>("/games.pb", "fields id;", {
 Use `fetch` when you only need to swap the fetch implementation:
 
 ```ts
+import { createClient } from "@api-wrappers/api-core";
+
 const client = createClient({
 	baseUrl: "https://api.example.com",
-	fetch: customFetch,
+	fetch: (input, init) => {
+		console.log("sending", input);
+		return fetch(input, init);
+	},
 });
 ```
 
 Use `transport` when you want full control over execution:
 
 ```ts
+import { createClient } from "@api-wrappers/api-core";
+
 const client = createClient({
 	baseUrl: "https://api.example.com",
 	transport: {
-		execute: async (ctx) => {
-			return new Response(JSON.stringify({ url: ctx.url }), {
-				headers: { "content-type": "application/json" },
-			});
-		},
+		execute: async (ctx) => Response.json({ url: ctx.url }),
 	},
 });
 ```
+
+Pass `ctx.signal` on if the transport does real work. For tests, use
+[`createMockTransport`](testing.md).
