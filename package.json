@@ -1,7 +1,7 @@
 {
 	"name": "@api-wrappers/api-core",
 	"version": "2.0.0",
-	"description": "Shared TypeScript HTTP runtime for Api-Wrappers packages with typed requests, plugins, retries, timeouts, GraphQL, and custom transports.",
+	"description": "HTTP runtime for building typed API clients in TypeScript, with plugins, retries, timeouts, caching, rate limiting, and GraphQL.",
 	"repository": {
 		"type": "git",
 		"url": "https://github.com/Api-Wrappers/api-core"
