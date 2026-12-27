@@ -5,6 +5,8 @@
 Creates a `BaseHttpClient`.
 
 ```ts
+import { createClient } from "@api-wrappers/api-core";
+
 const client = createClient({
 	baseUrl: "https://api.example.com",
 });
@@ -15,8 +17,10 @@ const client = createClient({
 Use `BaseHttpClient` directly when building wrapper-specific classes.
 
 ```ts
+import { BaseHttpClient } from "@api-wrappers/api-core";
+
 class MyApiClient extends BaseHttpClient {
-	getUser(id: string) {
+	getUser(id: number) {
 		return this.get<User>(`/users/${id}`);
 	}
 }
@@ -36,6 +40,7 @@ class MyApiClient extends BaseHttpClient {
 | `head(path, options)` | HEAD request. Returns the response `Headers`. |
 | `options<T>(path, options)` | OPTIONS request. |
 | `graphql<TData, TVariables>(path, options)` | GraphQL POST request returning `data`. |
+| `graphqlWithResponse<TData>(client, path, options)` | A function, not a method. Also returns the response. See [GraphQL](../guides/graphql.md#response-metadata). |
 | `use(plugin)` | Add a plugin. It is set up before the next request. |
 | `init()` | Initialize plugins. Called lazily before the first request. |
 | `dispose()` | Run plugin cleanup hooks. |
@@ -47,7 +52,7 @@ fall back to text for other bodies. Pass `responseType` to override that:
 
 ```ts
 await client.get<string>("/robots.txt", { responseType: "text" });
-await client.post<ArrayBuffer>("/games.pb", query, {
+await client.post<ArrayBuffer>("/games.pb", "fields id;", {
 	responseType: "arrayBuffer",
 });
 ```
@@ -80,11 +85,9 @@ never reaches the transport.
 
 Returned by `requestWithResponse`.
 
-```ts
-interface ApiResponse<T = unknown> {
-	data: T; // Parsed body returned by the parser
-	response: Response; // Native response object for headers/status
-	request: RequestContext; // Request details (URL, method, headers)
-	meta: Record<string, unknown>; // Plugin metadata from the request pipeline
-}
-```
+| Field | |
+| --- | --- |
+| `data` | The parsed body |
+| `response` | The `Response`, for its status and headers |
+| `request` | What was sent: method, URL, and headers |
+| `meta` | Values from plugins, such as `cache.key` and `cache.served` |

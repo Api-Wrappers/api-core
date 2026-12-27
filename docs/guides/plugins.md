@@ -57,7 +57,18 @@ for the whole request, retries included. Use it as a `WeakMap` key. State stays
 private to the plugin instance, and one instance can serve several clients.
 
 ```ts
-export function createTracingPlugin(tracer: Tracer): ApiPlugin {
+import type { ApiPlugin } from "@api-wrappers/api-core";
+
+interface Span {
+	traceparent: string;
+	addEvent(name: string, data: object): void;
+	recordException(error: unknown): void;
+	end(): void;
+}
+
+export function createTracingPlugin(tracer: {
+	startSpan(name: string): Span;
+}): ApiPlugin {
 	const spans = new WeakMap<object, Span>();
 
 	return {
@@ -93,6 +104,8 @@ In `afterResponse`, `ctx.error` is the error the response will be thrown as, or
 `undefined` for a success. Clear it to recover, or set it to fail:
 
 ```ts
+import type { ApiPlugin } from "@api-wrappers/api-core";
+
 const missingAsNull: ApiPlugin = {
 	name: "missing-as-null",
 	afterResponse(ctx) {
@@ -113,6 +126,10 @@ That is how the auth plugin recovers from a 401.
 Set `syntheticResponse` in `beforeRequest`. Plugins further in are skipped.
 
 ```ts
+import type { ApiPlugin } from "@api-wrappers/api-core";
+
+const snapshots = new Map<string, object>();
+
 const offline: ApiPlugin = {
 	name: "offline",
 	phase: "cache",

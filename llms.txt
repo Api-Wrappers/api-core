@@ -1,0 +1,54 @@
+# @api-wrappers/api-core
+
+> HTTP runtime for building typed API clients in TypeScript, for REST and GraphQL. Handles login, retries, timeouts, rate limits, caching, and errors. No dependencies. Node.js 22+, Bun, browsers, and edge runtimes.
+
+Install with `npm install @api-wrappers/api-core`. This describes version 2. The linked files are also in the installed package, under `docs/` and `examples/`.
+
+```ts
+import { createAuthPlugin, createClient, isNotFoundError } from "@api-wrappers/api-core";
+
+const client = createClient({
+	baseUrl: "https://api.example.com/v1",
+	timeoutMs: 10_000,
+	retry: { maxAttempts: 3 },
+	plugins: [createAuthPlugin(() => process.env.API_TOKEN)],
+});
+
+const user = await client.get<User>("/users/1", { query: { expand: ["teams"] } });
+await client.post("/users", { name: "Ada" });
+```
+
+Things that are easy to get wrong:
+
+- Methods return the parsed body, not a `Response`. Use `requestWithResponse()` for the status and headers.
+- `post`, `put`, and `patch` take `(path, body, options)`. `get`, `delete`, and `head` take `(path, options)`.
+- A failed response throws. Check errors with guards such as `isNotFoundError(error)`, not `instanceof`, and check `isApiError` last because the others extend it.
+- Nothing is retried without `retry`. POST, PATCH, and GraphQL mutations are then still sent once, unless the call has `idempotent: true`.
+- `timeoutMs` limits one attempt. `deadlineMs` limits the whole call.
+- Absolute URLs on another origin throw, unless it is in `allowedOrigins`.
+- The cache plugin only caches GET by default. An explicit `cacheKey` is used as given, so include the user for private data.
+- Plugins can be listed in any order. Their `phase` decides when they run; 1.x's `priority` is gone.
+- In tests, use `createMockTransport` from `@api-wrappers/api-core/testing` instead of replacing `fetch`.
+
+## Docs
+
+- [Build a client](https://raw.githubusercontent.com/Api-Wrappers/api-core/main/docs/getting-started.md): from the first request to a tested client class
+- [Requests](https://raw.githubusercontent.com/Api-Wrappers/api-core/main/docs/guides/rest-requests.md): queries, bodies, validation, and response types
+- [GraphQL](https://raw.githubusercontent.com/Api-Wrappers/api-core/main/docs/guides/graphql.md): typed operations, errors, and caching
+- [Built-in plugins](https://raw.githubusercontent.com/Api-Wrappers/api-core/main/docs/guides/built-in-plugins.md): auth, cache, rate limits, retry, timeout, and logger
+- [Writing plugins](https://raw.githubusercontent.com/Api-Wrappers/api-core/main/docs/guides/plugins.md): phases, hooks, and state
+- [Retries](https://raw.githubusercontent.com/Api-Wrappers/api-core/main/docs/guides/conditional-retries.md): what is retried, and time limits
+- [Error handling](https://raw.githubusercontent.com/Api-Wrappers/api-core/main/docs/guides/error-handling.md): every error and its fields
+- [Testing](https://raw.githubusercontent.com/Api-Wrappers/api-core/main/docs/guides/testing.md): answering without the network
+- [Recipes](https://raw.githubusercontent.com/Api-Wrappers/api-core/main/docs/examples.md): token refresh, many users, uploads, and streaming
+
+## Reference
+
+- [Client](https://raw.githubusercontent.com/Api-Wrappers/api-core/main/docs/reference/client.md): methods of the client
+- [Configuration](https://raw.githubusercontent.com/Api-Wrappers/api-core/main/docs/reference/configuration.md): client, request, and retry options
+- [Exports](https://raw.githubusercontent.com/Api-Wrappers/api-core/main/docs/reference/exports.md): everything the package exports
+
+## Optional
+
+- [GitHub client example](https://raw.githubusercontent.com/Api-Wrappers/api-core/main/examples/github-client.ts): a complete client class
+- [Migrating to 2.0](https://raw.githubusercontent.com/Api-Wrappers/api-core/main/docs/guides/migrating-to-v2.md): every breaking change from 1.x

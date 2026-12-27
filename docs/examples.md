@@ -1,227 +1,201 @@
-# Examples
+# Recipes
 
-These examples show the supported `api-core` runtime surface for wrapper
-authors and direct users. They use the exported client, plugin, GraphQL, and
-transport APIs without relying on provider-specific behavior.
+For whole scripts, see [`examples/`](../examples/README.md).
 
-## Basic REST client
+## Log in with client credentials
+
+Fetch a token when it is first needed, share it between requests, and replace it when the server rejects it:
 
 ```ts
-import { createClient } from "@api-wrappers/api-core";
+import { createAuthPlugin, createClient } from "@api-wrappers/api-core";
 
-interface SearchItem {
-	id: string;
-	name: string;
+const login = createClient({ baseUrl: "https://auth.example.com" });
+let token: Promise<string> | undefined;
+
+async function requestToken(): Promise<string> {
+	const { access_token } = await login.post<{ access_token: string }>(
+		"/oauth/token",
+		new URLSearchParams({
+			grant_type: "client_credentials",
+			client_id: process.env.CLIENT_ID ?? "",
+			client_secret: process.env.CLIENT_SECRET ?? "",
+		}),
+	);
+	return access_token;
 }
 
-interface SearchResponse {
-	page: number;
-	results: Array<SearchItem>;
+function getToken(): Promise<string> {
+	token ??= requestToken().catch((error) => {
+		token = undefined; // try again on the next request
+		throw error;
+	});
+	return token;
 }
 
 const client = createClient({
-	baseUrl: "https://api.example.com/v1",
-	defaultHeaders: { accept: "application/json" },
+	baseUrl: "https://api.example.com",
+	plugins: [
+		createAuthPlugin({
+			getToken,
+			onUnauthorized: () => {
+				token = undefined;
+			},
+		}),
+	],
 });
-
-const response = await client.get<SearchResponse>("/search", {
-	query: {
-		q: "space",
-		page: 1,
-	},
-});
-
-console.log(response.results);
 ```
 
-## Auth, retry, and timeout
+## One client per user
+
+Limits usually belong to an app or an IP address. Create those plugins once, and give each user a client of their own:
 
 ```ts
 import {
 	createAuthPlugin,
+	createCachePlugin,
 	createClient,
-	createRetryPlugin,
-	createTimeoutPlugin,
+	createRateLimitPlugin,
 } from "@api-wrappers/api-core";
 
-const client = createClient({
-	baseUrl: "https://api.example.com/v1",
-	plugins: [
-		createAuthPlugin(() => process.env.API_TOKEN),
-		createRetryPlugin({
-			maxAttempts: 3,
-			delayMs: 300,
-			jitter: true,
-			retriableStatusCodes: [429, 500, 502, 503, 504],
+const limiter = createRateLimitPlugin({
+	maxRequestsPerInterval: 10,
+	intervalMs: 1_000,
+});
+const cache = createCachePlugin({ ttlMs: 60_000 });
+
+const clientFor = (token: string) =>
+	createClient({
+		baseUrl: "https://api.example.com",
+		plugins: [limiter, cache, createAuthPlugin(token)],
+	});
+```
+
+Users never share cache entries, because the token is part of the key.
+
+## Page with a cursor
+
+```ts
+import { paginate } from "@api-wrappers/api-core";
+
+interface EventPage {
+	events: { id: string }[];
+	next_cursor: string | null;
+}
+
+const events = paginate({
+	start: "",
+	fetchPage: (cursor) =>
+		client.get<EventPage>("/events", {
+			query: { cursor: cursor || undefined },
 		}),
-		createTimeoutPlugin({ timeoutMs: 10_000 }),
-	],
+	getItems: (page) => page.events,
+	getNext: (page) => page.next_cursor ?? undefined,
 });
 
-await client.get("/account");
+const all = await events.all();
 ```
 
-## Response metadata
+## Create something exactly once
 
-Use `requestWithResponse` when a wrapper needs headers, status, request details,
-or plugin metadata in addition to the parsed body.
+A POST is not retried, because the first one may have worked. If the API takes an idempotency key, it is safe to repeat:
 
 ```ts
-import { createClient } from "@api-wrappers/api-core";
+await client.post(
+	"/payments",
+	{ amount: 500 },
+	{
+		idempotent: true,
+		headers: { "idempotency-key": crypto.randomUUID() },
+	},
+);
+```
 
-interface Page {
-	items: Array<{ id: string }>;
+Every attempt of the call sends the same key.
+
+## Upload a file
+
+```ts
+const form = new FormData();
+form.append("avatar", new Blob(["..."], { type: "image/png" }), "avatar.png");
+
+await client.post("/users/1/avatar", form);
+```
+
+Leave out `content-type`: the runtime sets it, with the form's boundary.
+
+## Stream a response
+
+```ts
+const body = await client.get<ReadableStream<Uint8Array> | null>("/export", {
+	responseType: "stream",
+});
+
+if (body) {
+	const decoder = new TextDecoder();
+	for await (const chunk of body) {
+		console.log(decoder.decode(chunk, { stream: true }));
+	}
 }
-
-const client = createClient({
-	baseUrl: "https://api.example.com/v1",
-});
-
-const result = await client.requestWithResponse<Page>("/items", {
-	query: { page: 1 },
-});
-
-console.log(result.data.items);
-console.log(result.response.status);
-console.log(result.response.headers.get("x-ratelimit-remaining"));
-console.log(result.request.url);
-console.log(result.meta);
 ```
 
-## GraphQL request
+`timeoutMs` and `deadlineMs` end when the headers arrive. Pass a `signal` to stop the stream later.
+
+## Cancel an outdated search
 
 ```ts
-import { createClient, gql } from "@api-wrappers/api-core";
+let current: AbortController | undefined;
 
-interface ViewerQuery {
-	Viewer: {
-		id: number;
-		name: string;
-	};
+async function search(term: string) {
+	current?.abort();
+	current = new AbortController();
+	return client.get<User[]>("/users", {
+		query: { name: term },
+		signal: current.signal,
+	});
 }
-
-const client = createClient({
-	baseUrl: "https://graphql.example.com",
-});
-
-const data = await client.graphql<ViewerQuery>("/", {
-	query: gql`
-		query Viewer {
-			Viewer {
-				id
-				name
-			}
-		}
-	`,
-});
-
-console.log(data.Viewer.name);
 ```
 
-## Custom plugin
-
-Plugins can mutate request context before transport execution, inspect parsed
-responses, and observe pipeline errors.
+## Measure requests
 
 ```ts
-import { createClient } from "@api-wrappers/api-core";
 import type { ApiPlugin } from "@api-wrappers/api-core";
 
-const createClientIdPlugin = (clientId: string): ApiPlugin => ({
-	name: "client-id",
-	beforeRequest(ctx) {
-		return {
-			...ctx,
-			headers: {
-				...ctx.headers,
-				"client-id": clientId,
-			},
-		};
-	},
-});
-
-const client = createClient({
-	baseUrl: "https://api.example.com/v1",
-	plugins: [createClientIdPlugin("wrapper-name")],
-});
+function timing(report: (route: string, ms: number) => void): ApiPlugin {
+	const started = new WeakMap<object, number>();
+	return {
+		name: "timing",
+		phase: "observe",
+		beforeRequest(ctx) {
+			if (ctx.attempt === 0) started.set(ctx.scope, performance.now());
+		},
+		onFinish(ctx) {
+			const start = started.get(ctx.scope);
+			if (start !== undefined) {
+				report(`${ctx.method} ${ctx.path}`, performance.now() - start);
+			}
+		},
+	};
+}
 ```
 
-## Custom fetch
+The time includes retries and waiting for a rate limiter. See [Writing plugins](guides/plugins.md) for the hooks.
 
-Use `fetch` when you only need to swap or wrap the fetch implementation used by
-the default transport.
+To see single network calls instead, wrap `fetch`. It runs after every plugin, and not at all for a cached response:
 
 ```ts
-import { createClient } from "@api-wrappers/api-core";
-import type { FetchLike } from "@api-wrappers/api-core";
+import { createClient, type FetchLike } from "@api-wrappers/api-core";
 
 const tracedFetch: FetchLike = async (input, init) => {
-	console.log("request", input);
-	return fetch(input, init);
+	const start = performance.now();
+	const response = await fetch(input, init);
+	console.log(init?.method, response.status, performance.now() - start);
+	return response;
 };
 
 const client = createClient({
-	baseUrl: "https://api.example.com/v1",
+	baseUrl: "https://api.example.com",
 	fetch: tracedFetch,
 });
 ```
 
-## Custom transport for tests
-
-Use `transport` when tests need full control over execution without real
-network calls.
-
-```ts
-import { createClient } from "@api-wrappers/api-core";
-import type { Transport } from "@api-wrappers/api-core";
-
-const testTransport: Transport = {
-	async execute(ctx) {
-		return new Response(
-			JSON.stringify({
-				url: ctx.url,
-				method: ctx.method,
-			}),
-			{ headers: { "content-type": "application/json" } },
-		);
-	},
-};
-
-const client = createClient({
-	baseUrl: "https://api.example.com/v1",
-	transport: testTransport,
-});
-
-const echo = await client.get<{ url: string; method: string }>("/status");
-console.log(echo);
-```
-
-## Error handling with guards
-
-Catch values are `unknown` in strict TypeScript. Use the exported guards to
-narrow `api-core` errors.
-
-```ts
-import {
-	isApiError,
-	isGraphQLRequestError,
-	isRateLimitError,
-	isTimeoutError,
-} from "@api-wrappers/api-core";
-
-try {
-	await client.get("/resource");
-} catch (error: unknown) {
-	if (isRateLimitError(error)) {
-		console.log(error.retryAfterMs);
-	} else if (isTimeoutError(error)) {
-		console.log("request timed out");
-	} else if (isGraphQLRequestError(error)) {
-		console.log(error.graphqlErrors);
-	} else if (isApiError(error)) {
-		console.log(error.status, error.responseBody);
-	} else {
-		throw error;
-	}
-}
-```
+Take care with what you log: headers and URLs can hold credentials, and bodies can hold personal data. `ctx.path` has no query string.

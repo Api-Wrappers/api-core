@@ -8,10 +8,12 @@ Plugins can be listed in any order. Each belongs to a
 Adds an auth header before each attempt.
 
 ```ts
+import { createAuthPlugin } from "@api-wrappers/api-core";
+
 createAuthPlugin("static-token");
-createAuthPlugin(() => tokens.getAccessToken());
+createAuthPlugin(() => process.env.API_TOKEN);
 createAuthPlugin({
-	getToken: () => apiKey,
+	getToken: () => process.env.API_KEY,
 	headerName: "x-api-key",
 	scheme: null,
 });
@@ -22,8 +24,12 @@ The default header is `authorization: Bearer <token>`.
 To recover from a revoked token, drop it in `onUnauthorized`:
 
 ```ts
+import { createAuthPlugin } from "@api-wrappers/api-core";
+
+declare const tokens: { get(): Promise<string>; clear(): void };
+
 createAuthPlugin({
-	getToken: () => tokens.getAccessToken(),
+	getToken: () => tokens.get(),
 	onUnauthorized: () => tokens.clear(),
 });
 ```
@@ -39,6 +45,8 @@ See [Retries](conditional-retries.md).
 ## Timeout
 
 ```ts
+import { createTimeoutPlugin } from "@api-wrappers/api-core";
+
 createTimeoutPlugin({ timeoutMs: 30_000 });
 ```
 
@@ -50,6 +58,8 @@ request wins over both.
 Use this when you know the limits in advance:
 
 ```ts
+import { createRateLimitPlugin } from "@api-wrappers/api-core";
+
 createRateLimitPlugin({ maxConcurrent: 4, minTimeMs: 250 });
 createRateLimitPlugin({ maxRequestsPerInterval: 30, intervalMs: 60_000 });
 ```
@@ -60,6 +70,8 @@ Use this when the API reports its limits in response headers. Each request takes
 one from the reported budget, and waits for the reset when none is left.
 
 ```ts
+import { createHeaderRateLimitPlugin } from "@api-wrappers/api-core";
+
 createHeaderRateLimitPlugin({
 	remainingHeader: "x-ratelimit-remaining",
 	resetHeader: "x-ratelimit-reset",
@@ -79,10 +91,22 @@ Limits usually belong to an account or IP address, not to one client. Register
 the same instance on every client that shares the limit:
 
 ```ts
-const limiter = createRateLimitPlugin({ maxRequestsPerInterval: 4, intervalMs: 1_000 });
+import {
+	createAuthPlugin,
+	createClient,
+	createRateLimitPlugin,
+} from "@api-wrappers/api-core";
+
+const limiter = createRateLimitPlugin({
+	maxRequestsPerInterval: 4,
+	intervalMs: 1_000,
+});
 
 const clientFor = (token: string) =>
-	createClient({ baseUrl, plugins: [limiter, createAuthPlugin(token)] });
+	createClient({
+		baseUrl: "https://api.example.com",
+		plugins: [limiter, createAuthPlugin(token)],
+	});
 ```
 
 ## Cache
@@ -91,9 +115,15 @@ Stores successful responses, and lets identical requests made at the same time
 share one network call.
 
 ```ts
+import { createCachePlugin, createClient } from "@api-wrappers/api-core";
+
 const cache = createCachePlugin({
 	ttlMs: 60_000,
 	staleWhileRevalidateMs: 300_000,
+});
+const client = createClient({
+	baseUrl: "https://api.example.com",
+	plugins: [cache],
 });
 ```
 
@@ -118,12 +148,18 @@ An explicit `cacheKey` is used exactly as given. Include the user for private
 data:
 
 ```ts
+const userId = 1;
+
 await client.get("/me", { cacheKey: `me:${userId}` });
 ```
 
 ### Invalidation
 
 ```ts
+import { createCachePlugin } from "@api-wrappers/api-core";
+
+const cache = createCachePlugin(); // the one you gave the client
+
 await client.get("/users/1", { tags: ["user"], cacheKey: "user:1" });
 await cache.invalidate("user:1");
 await cache.invalidateByTag("user");
@@ -145,6 +181,16 @@ Implement `CacheStore` for a shared store. Entries are JSON-safe unless you
 cache binary responses:
 
 ```ts
+import type { CacheEntry, CacheStore } from "@api-wrappers/api-core";
+
+declare const redis: {
+	get(key: string): Promise<string | null>;
+	set(key: string, value: string): Promise<unknown>;
+	set(key: string, value: string, unit: "PX", ms: number): Promise<unknown>;
+	del(key: string): Promise<unknown>;
+	flushdb(): Promise<unknown>;
+};
+
 const redisStore: CacheStore = {
 	async get(key) {
 		const value = await redis.get(key);
@@ -171,6 +217,8 @@ request, the error is logged and the network is used.
 ## Logger
 
 ```ts
+import { createLoggerPlugin } from "@api-wrappers/api-core";
+
 createLoggerPlugin({ logRequest: true, logResponse: true, logError: true });
 ```
 
@@ -178,6 +226,8 @@ Uses the client's logger unless you pass one. Query strings are left out,
 because they often hold API keys. Bodies are left out unless you ask for them:
 
 ```ts
+import { createLoggerPlugin } from "@api-wrappers/api-core";
+
 createLoggerPlugin({
 	logBody: true,
 	redactBody: () => ({ token: "[redacted]" }),

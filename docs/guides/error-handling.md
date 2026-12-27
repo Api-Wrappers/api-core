@@ -51,6 +51,8 @@ Some APIs answer 200 with an error in the body. `detectError` turns that into a
 thrown error, which is also kept out of the cache:
 
 ```ts
+import { ApiError } from "@api-wrappers/api-core";
+
 await client.get("/item", {
 	detectError: ({ parsedBody, response }) => {
 		const body = parsedBody as { success?: boolean; message?: string };
@@ -77,5 +79,11 @@ api-core defines, such as a `TimeoutError` from a token request, are not
 wrapped.
 
 ```ts
-const original = unwrapPluginError(error);
+import { unwrapPluginError } from "@api-wrappers/api-core";
+
+try {
+	await client.get("/users/1");
+} catch (error) {
+	console.error(unwrapPluginError(error));
+}
 ```
